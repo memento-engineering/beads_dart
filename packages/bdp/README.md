@@ -461,12 +461,17 @@ Every argument rides joined to its flag, a bead id follows `--`, and an
 argument holding NUL is refused before anything runs.
 
 An update applies its patch to the served properties and writes each
-top-level property that changed, and each metadata key the patch names:
+top-level property that changed, and each metadata key the patch names. One
+patch is one `bd update ... --json -- <id>` carrying every flag below that
+rides "that update"; a status call and every ship follow it:
 
 | Change | bd call |
 |---|---|
-| `metadata/<key>` added or changed, or named by an `add` or `replace` though it holds that value | `--set-metadata=<key>=<value>` on one `bd update ... --json -- <id>`; a text as it is, a number or boolean as its JSON literal |
-| `metadata/<key>` removed | `--unset-metadata=<key>` on that update |
+| a label added | `--add-label=<label>` on that update, in the patched list's order |
+| a label removed (`remove` or `replace` at `/labels/<i>`, a `/labels` replace that drops it, a `remove` of `/labels`) | `--remove-label=<label>` on that update, after the adds; confirmed by a read on which the bead no longer holds it |
+| a `provides:<cap>` label added | `--add-label=export:<cap>` on that update unless the bead holds it, then `bd ship --json -- <cap>` after the status call, never forced |
+| `metadata/<key>` added or changed, or named by an `add` or `replace` though it holds that value | `--metadata=@<file>` on that update: a private temporary file holding the JSON object of every key the patch sets, deleted once the call returns or fails; bd merges it one top-level key at a time, and a value may be any JSON value but null, an object or list held and confirmed as that object |
+| `metadata/<key>` removed | `--unset-metadata=<key>` on that update, or, when the patch also sets a key, on one more `bd update ... --json -- <id>` right after it, since bd refuses `--metadata=` beside an unset |
 | `notes` extended | `--append-notes=<the rest>` on that update, less one leading newline when the notes were not empty |
 | `priority`, `issue_type`, `assignee`, `external_ref` | `--priority=`, `--type=`, `--assignee=`, `--external-ref=` on that update |
 | `status` to `closed`, with a `close_reason` | `bd close --reason=<close_reason> --json -- <id>`, after the update |
@@ -486,11 +491,15 @@ not extend the current notes; any other change naming `title`,
 `description`, `design` or `acceptance_criteria` (the three texts without an
 `expectedRevision`, one or two of them, the three beside any other path, a
 value that is not a text), which bd writes only whole over what other actors
-wrote; removing a property of the table; a metadata value that is null, a
-map, a list, or a text bd would read as a number, boolean or null; a key that
-is empty or holds `=`; `close_reason` but with the change that closes the
-bead; and any other property. A patch that changes nothing, and names no
-metadata key, makes no call.
+wrote; removing a property of the table; a metadata value that is null, or a
+text bd would read as a number, boolean or null; a metadata key that is empty
+or holds `=`, and a key or text anywhere in a metadata value that holds NUL;
+a label that is empty or holds a comma, a `provides:` naming no capability,
+a provides label whose export label another served bead holds, and a change
+that adds `provides:<cap>` while it removes `export:<cap>`; a whole-list
+change of `/labels` over a read that carries no labels; `close_reason` but
+with the change that closes the bead; and any other property. A patch that
+changes nothing, and names no metadata key, makes no call.
 
 A create names the Type `<scope>types/bead` (else `type-not-installed`),
 supplies no `id` (bd allocates it), carries a non-empty text `title` and only
@@ -502,7 +511,9 @@ a name it does not declare. A bead the read before it serves under that ref
 is the bead, created no second time; two are `identity-taken`. Otherwise it
 is one `bd create --title= --type= --priority= [--description= --design=
 --acceptance= --assignee= --notes=] --external-ref=<ref> --json`, and a
-non-empty `metadata` is then one `bd update` of `--set-metadata=` flags.
+non-empty `metadata` is then one `bd update --metadata=@<file> --json -- <id>`
+merging it through the same private temporary file, objects and lists
+allowed.
 
 A create whose `issue_type` is `gate` is a gate's create. It carries exactly
 `issue_type`, `await_id` (the key it is found again by), `blocks` (the bd id

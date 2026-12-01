@@ -15,7 +15,8 @@ register:
   updates:
     - "the-bd-authority-reads-labels-bd-omits-as-empty-when-its-read-carries-a-label"
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - "the-bd-authority-writes-a-patch-as-one-bd-update-through-bds-metadata-file"
   bead: "bdd-h12"
   legacy-id: null
 ---
