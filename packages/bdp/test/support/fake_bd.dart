@@ -1,6 +1,6 @@
 // A bd that answers from memory, for tests that need no bd on the PATH. It
 // keeps rows as `bd list --json` prints them, answers the verbs the bd
-// authority calls, its gate, label and ship verbs among them, the way bd 1.3
+// authority calls, its gate and ship verbs among them, the way bd 1.3
 // prints them, and records every call. With [FakeBd.journal] on it keeps bd's
 // events journal as bd 1.3.4 does: a row a test edits through `row` journals
 // nothing, as a `bd sql` write would not.
@@ -137,32 +137,9 @@ final class FakeBd implements BdCli {
       'update' => _update(arguments),
       'close' => _close(arguments),
       'gate' => _gate(arguments),
-      'label' => _label(arguments),
       'ship' => _ship(arguments),
       _ => _error('unknown command "${arguments.first}"'),
     };
-  }
-
-  /// `bd label add`, refusing the `provides:` prefix bd reserves to its ship
-  /// verb, in bd 1.3.2's own words.
-  BdOutput _label(List<String> arguments) {
-    if (arguments.elementAtOrNull(1) != 'add') {
-      return _error('unknown label command');
-    }
-    final id = _subject(arguments);
-    final label = arguments.last;
-    final found = rows.where((row) => row['id'] == id).firstOrNull;
-    if (found == null) return _error('issue not found: $id');
-    if (label.startsWith('provides:')) {
-      return _error(
-        "'provides:' labels are reserved for cross-project capabilities. "
-        "Hint: use 'bd ship ${label.substring('provides:'.length)}' instead",
-      );
-    }
-    _addLabel(found, label);
-    return _ok([
-      {'status': 'added', 'issue_id': id, 'label': label},
-    ]);
   }
 
   /// `bd ship`: labels the closed bead holding `export:<cap>` with

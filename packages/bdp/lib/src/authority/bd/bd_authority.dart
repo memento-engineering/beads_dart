@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:genesis_foundation/genesis_foundation.dart' show effect;
 
@@ -1083,10 +1084,61 @@ final class BdScopeAuthority
       throw _Failed(refusal.problem);
     }
     for (final call in plan.calls) {
-      await _call(call, operation);
+      if (call.contains(bdMetadataFileArgument)) {
+        await _withMetadataFile(
+          plan.metadata!,
+          (argument) => _call([
+            for (final each in call)
+              each == bdMetadataFileArgument ? argument : each,
+          ], operation),
+          (why) => _Failed(
+            AuthorityProblem(
+              'revision-mismatch',
+              title: bdUnrunTitle,
+              detail: why,
+            ),
+          ),
+        );
+      } else {
+        await _call(call, operation);
+      }
     }
     if (plan.calls.isNotEmpty) await _confirm(id, _one(plan.differing));
     return id;
+  }
+
+  /// Writes [text] to a file of its own, in a new directory under the system
+  /// temporary directory that only this process's user can read, and runs
+  /// [body] with [bdMetadataFileArgument] completed by the file's absolute
+  /// path; deletes the directory once [body] returns or throws.
+  ///
+  /// A file that cannot be written fails the write before bd runs, with the
+  /// failure [unwritten] makes of why. A directory that cannot be deleted
+  /// is left, so the receipt carries bd's own outcome.
+  @effect
+  static Future<T> _withMetadataFile<T>(
+    String text,
+    Future<T> Function(String argument) body,
+    _Failed Function(String why) unwritten,
+  ) async {
+    Directory? directory;
+    try {
+      final File file;
+      try {
+        directory = await Directory.systemTemp.createTemp('bdp-bd-metadata-');
+        file = File('${directory.path}${Platform.pathSeparator}metadata.json');
+        await file.writeAsString(text, flush: true);
+      } on FileSystemException catch (error) {
+        throw unwritten('the metadata file could not be written: $error');
+      }
+      return await body('$bdMetadataFileArgument${file.absolute.path}');
+    } finally {
+      try {
+        await directory?.delete(recursive: true);
+      } on FileSystemException {
+        // The write's receipt says what bd did, not what the cleanup did.
+      }
+    }
   }
 
   @effect
@@ -1153,20 +1205,22 @@ final class BdScopeAuthority
       id = created;
     }
     final served = _served[id];
-    final merge = [
+    final merge = <String, Object?>{
       for (final MapEntry(key: entry, :value) in plan.metadata.entries)
         if (served == null ||
             plan.differing(served).contains('metadata.$entry'))
-          '--set-metadata=$entry=$value',
-    ];
+          entry: value,
+    };
     if (merge.isNotEmpty) {
-      final call = ['update', ...merge, '--json', '--', id];
-      final BdOutput output;
-      try {
-        output = await _bd.run(call);
-      } on BdFailure catch (failure) {
-        throw _mergeFailed(id, plan.ref, failure.message);
-      }
+      final output = await _withMetadataFile(jsonEncode(merge), (
+        argument,
+      ) async {
+        try {
+          return await _bd.run(['update', argument, '--json', '--', id]);
+        } on BdFailure catch (failure) {
+          throw _mergeFailed(id, plan.ref, failure.message);
+        }
+      }, (why) => _mergeFailed(id, plan.ref, why));
       if (output.exitCode != 0) {
         throw _mergeFailed(id, plan.ref, bdExplain(output));
       }
