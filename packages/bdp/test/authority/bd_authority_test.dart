@@ -1,12 +1,19 @@
 // The bd authority over a bd that answers from memory: no bd runs, so every
 // read, refusal and argv here holds on a host without bd.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bdp/bd.dart';
 import 'package:bdp/bdp.dart';
 import 'package:bdp/src/authority/bd/bd_rows.dart';
 import 'package:bdp/src/authority/bd/bd_writes.dart'
-    show bdNoWriteTitle, bdRejectedTitle, bdUnconfirmedTitle;
+    show
+        bdMetadataFileArgument,
+        bdNoWriteTitle,
+        bdPatchTitle,
+        bdRejectedTitle,
+        bdUnconfirmedTitle,
+        bdUnrunTitle;
 import 'package:test/test.dart';
 
 import '../support/fake_bd.dart';
@@ -29,6 +36,23 @@ Future<BdScopeAuthority> _open(
 );
 
 String _bead(String id) => '${scope}beads/$id';
+
+/// The path an argument of bd's metadata file form names, or null when it is
+/// not one.
+String? _metadataPath(String argument) =>
+    argument.startsWith(bdMetadataFileArgument)
+    ? argument.substring(bdMetadataFileArgument.length)
+    : null;
+
+/// An argument of bd's metadata file form naming an absolute path.
+final _fileArgument = isA<String>().having(
+  (argument) => switch (_metadataPath(argument)) {
+    final path? => File(path).isAbsolute,
+    null => false,
+  },
+  'a --metadata=@ naming an absolute path',
+  isTrue,
+);
 
 TypeMatcher<AuthorityProblem> _problem(String code) =>
     isA<AuthorityProblem>().having((problem) => problem.code, 'code', code);
@@ -641,14 +665,14 @@ void main() {
         expect(bd.writes, [
           [
             'update',
-            '--set-metadata=count=3',
-            '--set-metadata=mine=v',
+            _fileArgument,
             '--append-notes=mine',
             '--json',
             '--',
             't-1',
           ],
         ]);
+        expect(bd.metadataFiles.single.metadata, {'count': 3, 'mine': 'v'});
         expect(bd.row('t-1')['metadata'], {
           'other': 'kept',
           'mine': 'v',
@@ -734,6 +758,24 @@ void main() {
         ],
       ),
       (
+        'a metadata text bd would read as a boolean',
+        [
+          {'op': 'add', 'path': '/metadata/b', 'value': 'true'},
+        ],
+      ),
+      (
+        'a metadata text bd would read as null',
+        [
+          {'op': 'add', 'path': '/metadata/z', 'value': 'null'},
+        ],
+      ),
+      (
+        'a null metadata value',
+        [
+          {'op': 'add', 'path': '/metadata/z', 'value': null},
+        ],
+      ),
+      (
         'a metadata key holding =',
         [
           {'op': 'add', 'path': '/metadata/a=b', 'value': 'v'},
@@ -745,12 +787,41 @@ void main() {
           {'op': 'add', 'path': '/metadata/k', 'value': 'a\u0000b'},
         ],
       ),
+      (
+        'a metadata key holding NUL',
+        [
+          {'op': 'add', 'path': '/metadata/a\u0000b', 'value': 'v'},
+        ],
+      ),
+      (
+        'a NUL inside a metadata object',
+        [
+          {
+            'op': 'add',
+            'path': '/metadata/k',
+            'value': {
+              'list': ['fine', 'a\u0000b'],
+            },
+          },
+        ],
+      ),
+      (
+        'a NUL in the key of a metadata object',
+        [
+          {
+            'op': 'add',
+            'path': '/metadata/k',
+            'value': {'a\u0000b': 1},
+          },
+        ],
+      ),
     ]) {
       test('$name answers a failed receipt with validation-failed before any '
           'bd write', () async {
         final receipt = await update(change);
         expect(receipt.status, 'failed');
         expect(receipt.problem!['code'], 'validation-failed');
+        expect(receipt.problem!['title'], bdNoWriteTitle);
         expectSchema(receipt.json, 'mutationReceipt');
         expect(bd.writes, isEmpty);
       });
@@ -790,8 +861,10 @@ void main() {
       ]);
       expect(receipt.status, 'completed', reason: '${receipt.json}');
       expect(bd.writes, [
-        ['update', '--set-metadata=other=kept', '--json', '--', 't-1'],
+        ['update', _fileArgument, '--json', '--', 't-1'],
       ]);
+      expect(bd.metadataFiles.single.metadata, {'other': 'kept'});
+      expect(bd.row('t-1')['metadata'], {'other': 'kept'});
     });
 
     /// The revision the authority serves [id] at now.
@@ -1212,11 +1285,39 @@ void main() {
           '--external-ref=bdp:c2:made',
           '--json',
         ],
-        ['update', '--set-metadata=k=v', '--json', '--', 't-000'],
+        ['update', _fileArgument, '--json', '--', 't-000'],
       ]);
+      expect(bd.metadataFiles.single.metadata, {'k': 'v'});
       final again = await authority.mutate('batch', body, idempotencyKey: 'c2');
       expect(again.json, receipt.json);
       expect(bd.writes, hasLength(2));
+    });
+
+    test('a create merging an object and a list writes them through the '
+        'metadata file and the file is gone after', () async {
+      final metadata = {
+        'finding': {
+          'a': [1, 'b'],
+        },
+        'list': [1, 2],
+      };
+      final receipt = await authority.mutate('create-bead', {
+        'type': '${scope}types/bead',
+        'properties': {'title': 'made', 'metadata': metadata},
+      }, idempotencyKey: 'c4');
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes.last, [
+        'update',
+        _fileArgument,
+        '--json',
+        '--',
+        't-000',
+      ]);
+      final file = bd.metadataFiles.single;
+      expect(file.metadata, metadata);
+      expect(bd.row('t-000')['metadata'], metadata);
+      expect(File(file.path).existsSync(), isFalse);
+      expect(File(file.path).parent.existsSync(), isFalse);
     });
 
     test(
@@ -1227,7 +1328,7 @@ void main() {
         bd.intercept = (arguments) {
           if (failing &&
               arguments.first == 'update' &&
-              arguments.any((a) => a.startsWith('--set-metadata='))) {
+              arguments.any((a) => a.startsWith(bdMetadataFileArgument))) {
             failing = false;
             return BdOutput(
               exitCode: 1,
@@ -1527,7 +1628,7 @@ void main() {
         (authority.resource(_bead(id)).body['properties']! as Json)['labels'];
 
     for (final carried in [false, true]) {
-      test('a label appended at /labels/- is one bd label add, the label after '
+      test('a label appended at /labels/- is --add-label on one bd update, '
           'the id after --, confirmed by a read holding it, when the read '
           '${carried ? 'carried labels' : 'carried none'}', () async {
         if (carried) {
@@ -1541,15 +1642,15 @@ void main() {
         expect(receipt.status, 'completed', reason: '${receipt.json}');
         expectSchema(receipt.json, 'mutationReceipt');
         expect(bd.writes, [
-          ['label', 'add', '--json', '--', 't-1', 'ready'],
+          ['update', '--add-label=ready', '--json', '--', 't-1'],
         ]);
         expect(bd.row('t-1')['labels'], [if (carried) 'held', 'ready']);
         expect(servedLabels('t-1'), contains('ready'));
       });
     }
 
-    test('a provides label on a closed bead is its export label, then bd '
-        'ship, confirmed by a read holding both', () async {
+    test('a provides label on a closed bead is its export label on the '
+        'update, then bd ship, confirmed by a read holding both', () async {
       bd.row('t-1')['status'] = 'closed';
       await authority.refresh();
       final receipt = await update([
@@ -1557,7 +1658,7 @@ void main() {
       ]);
       expect(receipt.status, 'completed', reason: '${receipt.json}');
       expect(bd.writes, [
-        ['label', 'add', '--json', '--', 't-1', 'export:x-1'],
+        ['update', '--add-label=export:x-1', '--json', '--', 't-1'],
         ['ship', '--json', '--', 'x-1'],
       ]);
       expect(bd.row('t-1')['labels'], ['export:x-1', 'provides:x-1']);
@@ -1593,7 +1694,7 @@ void main() {
       expect(failure.kind, BdWriteFailure.rejected);
       expect(failure.message, words);
       expect(bd.writes, [
-        ['label', 'add', '--json', '--', 't-1', 'export:x-1'],
+        ['update', '--add-label=export:x-1', '--json', '--', 't-1'],
         ['ship', '--json', '--', 'x-1'],
       ]);
       for (final call in bd.calls) {
@@ -1603,14 +1704,14 @@ void main() {
     });
 
     test('one change that closes a bead and appends a provides label adds '
-        'the export label, then closes, then ships', () async {
+        'the export label on the update, then closes, then ships', () async {
       final receipt = await update([
         {'op': 'replace', 'path': '/status', 'value': 'closed'},
         {'op': 'add', 'path': '/labels/-', 'value': 'provides:x-1'},
       ]);
       expect(receipt.status, 'completed', reason: '${receipt.json}');
       expect(bd.writes, [
-        ['label', 'add', '--json', '--', 't-1', 'export:x-1'],
+        ['update', '--add-label=export:x-1', '--json', '--', 't-1'],
         ['update', '--status=closed', '--json', '--', 't-1'],
         ['ship', '--json', '--', 'x-1'],
       ]);
@@ -1619,31 +1720,6 @@ void main() {
     });
 
     for (final (name, change, carried) in <(String, List<Json>, bool)>[
-      (
-        'a removed label',
-        [
-          {'op': 'remove', 'path': '/labels/0'},
-        ],
-        true,
-      ),
-      (
-        'a replaced label',
-        [
-          {'op': 'replace', 'path': '/labels/0', 'value': 'other'},
-        ],
-        true,
-      ),
-      (
-        'a whole labels list lacking a held label',
-        [
-          {
-            'op': 'replace',
-            'path': '/labels',
-            'value': ['other'],
-          },
-        ],
-        true,
-      ),
       (
         'an empty label',
         [
@@ -1677,9 +1753,35 @@ void main() {
         false,
       ),
       (
+        'a whole labels list replace over a read that carries none',
+        [
+          {
+            'op': 'replace',
+            'path': '/labels',
+            'value': ['ready'],
+          },
+        ],
+        false,
+      ),
+      (
+        'a whole labels list removal over a read that carries none',
+        [
+          {'op': 'remove', 'path': '/labels'},
+        ],
+        false,
+      ),
+      (
         'a provides label whose export label another bead holds',
         [
           {'op': 'add', 'path': '/labels/-', 'value': 'provides:taken'},
+        ],
+        true,
+      ),
+      (
+        'a provides label added while its export label is removed',
+        [
+          {'op': 'remove', 'path': '/labels/1'},
+          {'op': 'add', 'path': '/labels/-', 'value': 'provides:x-1'},
         ],
         true,
       ),
@@ -1687,7 +1789,7 @@ void main() {
       test('$name is refused before any bd call, naming labels', () async {
         bd.row('t-1')['status'] = 'closed';
         if (carried) {
-          bd.row('t-1')['labels'] = ['held'];
+          bd.row('t-1')['labels'] = ['held', 'export:x-1'];
           bd.add(
             't-2',
             also: {
@@ -1727,7 +1829,7 @@ void main() {
         within: const Duration(milliseconds: 30),
       );
       addTearDown(slow.close);
-      bd.intercept = (arguments) => arguments.first == 'label'
+      bd.intercept = (arguments) => arguments.first == 'update'
           ? const BdOutput(exitCode: 0, stdout: '[]')
           : null;
       final receipt = await slow.mutate('update-bead-properties', {
@@ -1740,6 +1842,353 @@ void main() {
       final failure = failureOf(receipt);
       expect(failure.kind, BdWriteFailure.unconfirmed);
       expect(failure.message, contains('labels'));
+    });
+
+    test('a patch of metadata, label adds and label removes is one bd update '
+        'through the metadata file, with no bd label call', () async {
+      bd.row('t-1')['labels'] = ['old'];
+      await authority.refresh();
+      final receipt = await update([
+        {
+          'op': 'add',
+          'path': '/metadata/finding',
+          'value': {
+            'a': [1, 'b'],
+          },
+        },
+        {
+          'op': 'add',
+          'path': '/metadata/list',
+          'value': [1, 2],
+        },
+        {'op': 'add', 'path': '/labels/-', 'value': 'new'},
+        {'op': 'remove', 'path': '/labels/0'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        [
+          'update',
+          '--add-label=new',
+          '--remove-label=old',
+          _fileArgument,
+          '--json',
+          '--',
+          't-1',
+        ],
+      ]);
+      expect(bd.metadataFiles.single.metadata, {
+        'finding': {
+          'a': [1, 'b'],
+        },
+        'list': [1, 2],
+      });
+      for (final call in bd.writes) {
+        expect(call.first, isNot('label'), reason: '$call');
+        expect(
+          call.where((argument) => argument.startsWith('--set-metadata=')),
+          isEmpty,
+          reason: '$call',
+        );
+      }
+      expect(bd.row('t-1')['labels'], ['new']);
+      expect(bd.row('t-1')['metadata'], {
+        'other': 'kept',
+        'finding': {
+          'a': [1, 'b'],
+        },
+        'list': [1, 2],
+      });
+      expect(servedLabels('t-1'), ['new']);
+    });
+
+    /// Records, from inside the update that reads it, whether the metadata
+    /// file existed then and whether its directory lay under the system
+    /// temporary directory; answers the path it named.
+    ({String? path, bool existed, bool private}) seen = (
+      path: null,
+      existed: false,
+      private: false,
+    );
+    void watchFile(BdOutput? Function() answer) {
+      seen = (path: null, existed: false, private: false);
+      bd.intercept = (arguments) {
+        if (arguments.first != 'update') return null;
+        for (final argument in arguments) {
+          if (_metadataPath(argument) case final path?) {
+            final directory = File(path).parent;
+            seen = (
+              path: path,
+              existed: File(path).existsSync(),
+              private:
+                  directory.path.startsWith(Directory.systemTemp.path) &&
+                  directory.uri.pathSegments
+                      .lastWhere((segment) => segment.isNotEmpty)
+                      .startsWith('bdp-bd-metadata-'),
+            );
+          }
+        }
+        return answer();
+      };
+    }
+
+    void expectGone() {
+      final path = seen.path;
+      expect(path, isNotNull);
+      expect(seen.existed, isTrue);
+      expect(seen.private, isTrue);
+      expect(File(path!).existsSync(), isFalse);
+      expect(File(path).parent.existsSync(), isFalse);
+    }
+
+    test('the metadata file is gone once bd succeeds', () async {
+      watchFile(() => null);
+      final receipt = await update([
+        {'op': 'add', 'path': '/metadata/mine', 'value': 'v'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.metadataFiles.single.metadata, {'mine': 'v'});
+      expectGone();
+    });
+
+    test('the metadata file is gone once bd refuses the update', () async {
+      watchFile(
+        () => BdOutput(exitCode: 1, stdout: jsonEncode({'error': 'injected'})),
+      );
+      final receipt = await update([
+        {'op': 'add', 'path': '/metadata/mine', 'value': 'v'},
+      ]);
+      expect(receipt.status, 'failed');
+      expect(receipt.problem!['code'], 'validation-failed');
+      expect(receipt.problem!['title'], bdRejectedTitle);
+      expect(receipt.problem!['detail'], 'injected');
+      expectGone();
+    });
+
+    test('the metadata file is gone once bd cannot be run', () async {
+      watchFile(() => throw const BdFailure('update', 'injected'));
+      final receipt = await update([
+        {'op': 'add', 'path': '/metadata/mine', 'value': 'v'},
+      ]);
+      expect(receipt.status, 'failed');
+      expect(receipt.problem!['title'], bdUnrunTitle);
+      expectGone();
+    });
+
+    test('a metadata object bd serves back as its JSON text fails '
+        'unconfirmed, naming the key', () async {
+      final slow = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        within: const Duration(milliseconds: 30),
+      );
+      addTearDown(slow.close);
+      bd.intercept = (arguments) {
+        if (arguments.first != 'update') return null;
+        final row = bd.row('t-1');
+        for (final argument in arguments) {
+          if (_metadataPath(argument) case final path?) {
+            final read =
+                jsonDecode(File(path).readAsStringSync())
+                    as Map<String, Object?>;
+            row['metadata'] = {
+              ...?row['metadata'] as Map<String, Object?>?,
+              for (final MapEntry(:key, :value) in read.entries)
+                key: jsonEncode(value),
+            };
+          }
+        }
+        return BdOutput(exitCode: 0, stdout: jsonEncode([row]));
+      };
+      final receipt = await slow.mutate('update-bead-properties', {
+        'bead': _bead('t-1'),
+        'change': [
+          {
+            'op': 'add',
+            'path': '/metadata/finding',
+            'value': {'a': 1},
+          },
+        ],
+      }, idempotencyKey: 'as-text');
+      expect(bd.row('t-1')['metadata'], {
+        'other': 'kept',
+        'finding': '{"a":1}',
+      });
+      expect(receipt.problem!['code'], 'revision-mismatch');
+      expect(receipt.problem!['title'], bdUnconfirmedTitle);
+      expect(receipt.problem!['detail'], contains('metadata.finding'));
+    });
+
+    test('a patch that sets and removes metadata keys is the update through '
+        'the file, then one unsetting update', () async {
+      final receipt = await update([
+        {'op': 'add', 'path': '/metadata/mine', 'value': 'v'},
+        {'op': 'remove', 'path': '/metadata/other'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        ['update', _fileArgument, '--json', '--', 't-1'],
+        ['update', '--unset-metadata=other', '--json', '--', 't-1'],
+      ]);
+      expect(bd.metadataFiles.single.metadata, {'mine': 'v'});
+      expect(bd.row('t-1')['metadata'], {'mine': 'v'});
+    });
+
+    test('a patch that removes a metadata key and adds a label is one '
+        'update', () async {
+      final receipt = await update([
+        {'op': 'remove', 'path': '/metadata/other'},
+        {'op': 'add', 'path': '/labels/-', 'value': 'x'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        [
+          'update',
+          '--add-label=x',
+          '--unset-metadata=other',
+          '--json',
+          '--',
+          't-1',
+        ],
+      ]);
+      expect(bd.metadataFiles, isEmpty);
+      expect(bd.row('t-1').containsKey('metadata'), isFalse);
+      expect(bd.row('t-1')['labels'], ['x']);
+    });
+
+    test('a removed label is --remove-label on one bd update, confirmed by a '
+        'read without it', () async {
+      bd.row('t-1')['labels'] = ['held', 'keep'];
+      await authority.refresh();
+      final receipt = await update([
+        {'op': 'remove', 'path': '/labels/0'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        ['update', '--remove-label=held', '--json', '--', 't-1'],
+      ]);
+      expect(bd.row('t-1')['labels'], ['keep']);
+      expect(servedLabels('t-1'), ['keep']);
+    });
+
+    test('a replaced label adds the new and removes the old on one '
+        'update', () async {
+      bd.row('t-1')['labels'] = ['held', 'keep'];
+      await authority.refresh();
+      final receipt = await update([
+        {'op': 'replace', 'path': '/labels/0', 'value': 'other'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        [
+          'update',
+          '--add-label=other',
+          '--remove-label=held',
+          '--json',
+          '--',
+          't-1',
+        ],
+      ]);
+      expect(servedLabels('t-1'), ['keep', 'other']);
+    });
+
+    test('a /labels replace that drops labels adds and removes on one '
+        'update', () async {
+      bd.row('t-1')['labels'] = ['a', 'b'];
+      await authority.refresh();
+      final receipt = await update([
+        {
+          'op': 'replace',
+          'path': '/labels',
+          'value': ['b', 'c'],
+        },
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        ['update', '--add-label=c', '--remove-label=a', '--json', '--', 't-1'],
+      ]);
+      expect(bd.row('t-1')['labels'], ['b', 'c']);
+    });
+
+    test('a /labels remove over a read that carries labels removes every '
+        'label the bead holds', () async {
+      bd.row('t-1')['labels'] = ['a', 'b'];
+      bd.add(
+        't-2',
+        also: {
+          'labels': ['other'],
+        },
+      );
+      await authority.refresh();
+      final receipt = await update([
+        {'op': 'remove', 'path': '/labels'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        [
+          'update',
+          '--remove-label=a',
+          '--remove-label=b',
+          '--json',
+          '--',
+          't-1',
+        ],
+      ]);
+      expect(bd.row('t-1').containsKey('labels'), isFalse);
+      expect(servedLabels('t-1'), isEmpty);
+    });
+
+    test('removing the last label where no bead holds another is confirmed '
+        'by the read that carries none', () async {
+      bd.row('t-1')['labels'] = ['only'];
+      await authority.refresh();
+      expect(servedLabels('t-1'), ['only']);
+      final receipt = await update([
+        {'op': 'remove', 'path': '/labels/0'},
+      ]);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, [
+        ['update', '--remove-label=only', '--json', '--', 't-1'],
+      ]);
+      expect(bd.row('t-1').containsKey('labels'), isFalse);
+      expect(servedLabels('t-1'), isNull);
+    });
+
+    test('a removed label bd still serves fails unconfirmed, naming '
+        'labels', () async {
+      bd.row('t-1')['labels'] = ['held'];
+      final slow = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        within: const Duration(milliseconds: 30),
+      );
+      addTearDown(slow.close);
+      bd.intercept = (arguments) => arguments.first == 'update'
+          ? const BdOutput(exitCode: 0, stdout: '[]')
+          : null;
+      final receipt = await slow.mutate('update-bead-properties', {
+        'bead': _bead('t-1'),
+        'change': [
+          {'op': 'remove', 'path': '/labels/0'},
+        ],
+      }, idempotencyKey: 'still-held');
+      expect(bd.writes, [
+        ['update', '--remove-label=held', '--json', '--', 't-1'],
+      ]);
+      expect(receipt.problem!['code'], 'revision-mismatch');
+      expect(receipt.problem!['title'], bdUnconfirmedTitle);
+      expect(receipt.problem!['detail'], contains('labels'));
+    });
+
+    test('a remove at /labels/0 over a read that carries no labels is '
+        'refused as a change that cannot apply', () async {
+      expect(servedLabels('t-1'), isNull);
+      final receipt = await update([
+        {'op': 'remove', 'path': '/labels/0'},
+      ]);
+      expect(receipt.status, 'failed');
+      expect(receipt.problem!['code'], 'validation-failed');
+      expect(receipt.problem!['title'], bdPatchTitle);
+      expect(bd.writes, isEmpty);
     });
   });
 

@@ -11,10 +11,19 @@
 /// merges the metadata, so a bead whose merge failed stays findable by that
 /// ref.
 ///
-/// Labels are appended, one `bd label add` each, and never dropped or
-/// replaced. bd reserves the `provides:` prefix to its ship verb, so a
-/// `provides:<cap>` label is written by the label `export:<cap>` and then
-/// `bd ship <cap>`, which bd makes only on a closed bead; no call forces it.
+/// One patch is one `bd update`: its label adds and removes, its metadata
+/// merge and its other flags ride one call, and a status change and every
+/// ship are their own calls after it. Metadata a write sets reaches bd only
+/// through bd's file form, [bdMetadataFileArgument], never as an argument,
+/// so its size has no argument bound and a value may be any JSON value but
+/// null, an object or a list held as that object. bd refuses the file form
+/// beside the removal of a key, so a patch that both sets and removes keys
+/// removes them on one more update right after.
+///
+/// Labels are added and removed on that update. bd reserves the `provides:`
+/// prefix to its ship verb, so a `provides:<cap>` label is written by the
+/// label `export:<cap>` and then `bd ship <cap>`, which bd makes only on a
+/// closed bead; no call forces it.
 library;
 
 import 'dart:convert';
@@ -220,15 +229,30 @@ typedef BdGateCreatePlan = ({
   BdServedDiffering differing,
 });
 
-/// The calls of one update, in order, and how its read-back is confirmed.
-typedef BdUpdatePlan = ({List<List<String>> calls, BdDiffering differing});
+/// The argument of `bd update` that merges the JSON object a file holds into
+/// the bead's metadata, one top-level key at a time, before the file's path.
+///
+/// A planned call holds it alone, and the authority completes it with the
+/// absolute path of a file it writes for that call and deletes after it.
+const bdMetadataFileArgument = '--metadata=@';
+
+/// The calls of one update, in order; the JSON text of the object of every
+/// metadata key it sets, which the call holding [bdMetadataFileArgument]
+/// reads from a file, or null when it sets none; and how its read-back is
+/// confirmed.
+typedef BdUpdatePlan = ({
+  List<List<String>> calls,
+  String? metadata,
+  BdDiffering differing,
+});
 
 /// The calls of one create: the create itself, the metadata it merges after
-/// it, and how its read-back is confirmed.
+/// it through bd's file form, each value one [bdMetadataValue] admits, and
+/// how its read-back is confirmed.
 typedef BdCreatePlan = ({
   String ref,
   List<String> create,
-  Map<String, String> metadata,
+  JsonMap metadata,
   BdDiffering differing,
 });
 
@@ -238,31 +262,40 @@ typedef BdCreatePlan = ({
 /// A change that is exactly one `add` or `replace` at each of
 /// [bdGuardedTextFields] is the guarded text update: one `bd update` setting
 /// all three, made only at an expected revision, which the authority checks
-/// against its whole read before the call. A metadata key the change names
-/// is merged even when the current properties already hold it, so a merge
-/// asked for is always one bd makes. A change to `status` `closed` is
-/// `bd gate resolve` for a gate, `bd close` when it carries a
-/// `close_reason`, and `bd update --status=closed` otherwise.
+/// against its whole read before the call.
 ///
-/// A labels change only appends: each label the bead does not hold is one
-/// `bd label add`, and a `provides:<cap>` label is the label `export:<cap>`,
-/// unless the bead holds it, and then `bd ship <cap>`, which labels the
-/// closed bead holding `export:<cap>` with `provides:<cap>`. The label adds
-/// run first, then the update carrying flags, then the status call, then
-/// every ship, so one change can close a bead and ship it. [served] holds
-/// the served properties of the store's beads by bd id, by which a ship
-/// another bead would answer is refused. A read that carries no labels
-/// says nothing of them: a change at one index or at `/labels/-` appends
-/// onto an empty list, and the write is confirmed only by a read holding
-/// every label it appended.
+/// Every other change is one `bd update` carrying all its flags, followed
+/// by the status call and then every ship, so one change can close a bead
+/// and ship it. The metadata keys the change sets are one JSON object, the
+/// plan's `metadata`, which that update reads through
+/// [bdMetadataFileArgument]; a key the change names is set even when the
+/// current properties already hold it, so a merge asked for is always one
+/// bd makes. A key the change removes is `--unset-metadata=<key>` on that
+/// update, or, when the change also sets a key, on one more update right
+/// after it, since bd refuses its file form beside an unset. A change to
+/// `status` `closed` is `bd gate resolve` for a gate, `bd close` when it
+/// carries a `close_reason`, and `bd update --status=closed` otherwise.
+///
+/// A labels change adds, on that update, each label the patched list holds
+/// and the bead does not, and removes each label the bead holds and the
+/// patched list does not. A `provides:<cap>` label is the label
+/// `export:<cap>`, unless the bead holds it, and then `bd ship <cap>`,
+/// which labels the closed bead holding `export:<cap>` with
+/// `provides:<cap>`. [served] holds the served properties of the store's
+/// beads by bd id, by which a ship another bead would answer is refused. A
+/// read that carries no labels says nothing of them: a change at
+/// `/labels/-` appends onto an empty list, and the write is confirmed only
+/// by a read holding every label it appended and none it removed.
 ///
 /// Throws [BdWriteRefused] for a change bd has no write verb for, before any
 /// call: any other change naming a whole free-text field, a whole metadata
 /// map or the whole properties, a notes change that does not extend the
-/// current notes, a labels change that drops or replaces a label, replaces
-/// the whole labels a read does not carry, or appends a label that is
-/// empty, holds a comma or is a `provides:` naming no capability or one
-/// another served bead exports, and any property no flag writes.
+/// current notes, a whole-labels change a read that carries no labels
+/// cannot apply, a label that is empty, holds a comma or is a `provides:`
+/// naming no capability or one another served bead exports, a change that
+/// adds `provides:<cap>` while it removes `export:<cap>`, a metadata value
+/// [bdMetadataValue] refuses, a text holding NUL, and any property no flag
+/// writes.
 BdUpdatePlan planBdUpdate(
   UpdateProperties operation,
   String id,
@@ -298,19 +331,8 @@ BdUpdatePlan planBdUpdate(
     }
   }
   for (final change in operation.change) {
-    final path = change['path']! as String;
-    final op = change['op'];
-    final atLabels = _underLabels(path);
-    final from = change['from'];
-    if ((atLabels && (op == 'remove' || op == 'move')) ||
-        (op == 'replace' && path.startsWith('/labels/')) ||
-        ((op == 'move' || op == 'copy') &&
-            from is String &&
-            _underLabels(from))) {
-      throw _invalid(operation, '/change', _labelsDropped);
-    }
-    if (path == '/labels' &&
-        (op == 'add' || op == 'replace') &&
+    if (change['path'] == '/labels' &&
+        change['op'] != 'test' &&
         !current.containsKey('labels')) {
       throw _invalid(
         operation,
@@ -337,8 +359,9 @@ BdUpdatePlan planBdUpdate(
       operation.change.any(
         (change) => (change['path']! as String).startsWith('/labels/'),
       )) {
-    // A read that carries no labels says nothing of them; bd label add only
-    // adds, so an appended label lands beside whatever bd holds.
+    // A read that carries no labels says nothing of them; bd's label adds
+    // only add, so an appended label lands beside whatever bd holds, and an
+    // index into the empty list cannot apply.
     base['labels'] = <Object?>[];
   }
   final JsonMap next;
@@ -362,7 +385,8 @@ BdUpdatePlan planBdUpdate(
   final gate = base['issue_type'] == 'gate';
   final flags = <String>[];
   final checks = <BdDiffering>[];
-  final labelCalls = <List<String>>[];
+  final set = <String, Object?>{};
+  final unsets = <String>[];
   final shipCalls = <List<String>>[];
   List<String>? status;
   final keys = {...base.keys, ...next.keys}.toList()..sort();
@@ -430,7 +454,7 @@ BdUpdatePlan planBdUpdate(
           }
           _metadataKey(operation, entry);
           if (!after.containsKey(entry)) {
-            flags.add('--unset-metadata=$entry');
+            unsets.add('--unset-metadata=$entry');
             checks.add(
               (served) => [
                 if (served['metadata'] case final Map<String, Object?> map
@@ -439,10 +463,8 @@ BdUpdatePlan planBdUpdate(
               ],
             );
           } else {
-            final value = after[entry];
-            flags.add(
-              '--set-metadata=$entry=${bdMetadataValue(operation, entry, value)}',
-            );
+            final value = bdMetadataValue(operation, entry, after[entry]);
+            set[entry] = value;
             checks.add(
               (served) => [
                 if (!_holds(served['metadata'], entry, value))
@@ -450,6 +472,14 @@ BdUpdatePlan planBdUpdate(
               ],
             );
           }
+        }
+        // bd refuses its file form beside an unset, so a change that sets
+        // a key removes the keys it drops on the update after.
+        if (set.isNotEmpty) {
+          flags.add(bdMetadataFileArgument);
+        } else {
+          flags.addAll(unsets);
+          unsets.clear();
         }
       case 'status':
         if (after is! String || after.isEmpty) {
@@ -499,8 +529,11 @@ BdUpdatePlan planBdUpdate(
           );
         }
       case 'labels':
-        if (after is! List<Object?> ||
-            after.any(
+        // A remove of the whole list, over a read that carries it, drops
+        // every label the bead holds.
+        final patched = has ? after : const <Object?>[];
+        if (patched is! List<Object?> ||
+            patched.any(
               (label) =>
                   label is! String || label.isEmpty || label.contains(','),
             )) {
@@ -514,16 +547,12 @@ BdUpdatePlan planBdUpdate(
           if (base['labels'] case final List<Object?> labels)
             ...labels.whereType<String>(),
         };
-        final labels = after.cast<String>().toSet();
-        if (!labels.containsAll(held)) {
-          throw _invalid(operation, '/change', _labelsDropped);
-        }
+        final labels = patched.cast<String>().toSet();
+        final removed = held.difference(labels);
         final added = <String>{};
         final expected = <String>{};
         void add(String label) {
-          if (added.add(label)) {
-            labelCalls.add(['label', 'add', '--json', '--', id, label]);
-          }
+          if (added.add(label)) flags.add('--add-label=$label');
           expected.add(label);
         }
 
@@ -541,6 +570,14 @@ BdUpdatePlan planBdUpdate(
             );
           }
           final export = 'export:$capability';
+          if (removed.contains(export)) {
+            throw _invalid(
+              operation,
+              '/change',
+              'labels: a provides label is shipped from its export label, so '
+                  'one change cannot remove $export and add $label',
+            );
+          }
           for (final MapEntry(key: other, value: properties)
               in served.entries) {
             if (other != id &&
@@ -562,12 +599,19 @@ BdUpdatePlan planBdUpdate(
           shipCalls.add(['ship', '--json', '--', capability]);
           expected.add(label);
         }
-        if (expected.isNotEmpty) {
+        for (final label in removed) {
+          flags.add('--remove-label=$label');
+        }
+        if (expected.isNotEmpty || removed.isNotEmpty) {
+          // A read that carries no labels holds no removed label, and
+          // confirms no appended one.
           checks.add(
             (served) => [
               if (!switch (served['labels']) {
-                final List<Object?> labels => expected.every(labels.contains),
-                _ => false,
+                final List<Object?> labels =>
+                  expected.every(labels.contains) &&
+                      !removed.any(labels.contains),
+                _ => expected.isEmpty,
               })
                 'labels',
             ],
@@ -578,29 +622,22 @@ BdUpdatePlan planBdUpdate(
     }
   }
   final calls = [
-    ...labelCalls,
     if (flags.isNotEmpty) ['update', ...flags, '--json', '--', id],
+    if (unsets.isNotEmpty) ['update', ...unsets, '--json', '--', id],
     ?status,
     ...shipCalls,
   ];
   _refuseNul(operation, calls);
+  _refuseNulIn(operation, set);
   return (
     calls: calls,
+    metadata: set.isEmpty ? null : jsonEncode(set),
     differing: (served) => [for (final check in checks) ...check(served)],
   );
 }
 
 /// The prefix bd reserves to its ship verb.
 const _provides = 'provides:';
-
-/// Why a labels change that would drop or replace a held label is refused.
-const _labelsDropped =
-    'a labels change appends to the labels the bead holds and never drops or '
-    'replaces one';
-
-/// Whether the JSON Pointer [path] is the labels list or lies under it.
-bool _underLabels(String path) =>
-    path == '/labels' || path.startsWith('/labels/');
 
 /// The guarded text update of the bead [id] when [operation]'s change is
 /// exactly one `add` or `replace` at each of [bdGuardedTextFields]; null
@@ -649,6 +686,7 @@ BdUpdatePlan? _guardedText(UpdateProperties operation, String id) {
   _refuseNul(operation, [call]);
   return (
     calls: [call],
+    metadata: null,
     // A read that does not carry a text field served it empty.
     differing: (served) => [
       for (final MapEntry(:key, value: text) in texts.entries)
@@ -747,7 +785,7 @@ BdCreatePlan planBdCreate(CreateBead operation, String key) {
     final Map<String, Object?> map => map,
     _ => throw _invalid(operation, '/properties/metadata', 'metadata is a map'),
   };
-  final flags = {
+  final merged = <String, Object?>{
     for (final MapEntry(key: entry, :value) in metadata.entries)
       _metadataKey(operation, entry): bdMetadataValue(operation, entry, value),
   };
@@ -760,14 +798,12 @@ BdCreatePlan planBdCreate(CreateBead operation, String key) {
     '--external-ref=$ref',
     '--json',
   ];
-  _refuseNul(operation, [
-    create,
-    [for (final MapEntry(:key, :value) in flags.entries) '$key=$value'],
-  ]);
+  _refuseNul(operation, [create]);
+  _refuseNulIn(operation, merged);
   return (
     ref: ref,
     create: create,
-    metadata: flags,
+    metadata: merged,
     differing: (served) => [
       if (served['title'] != title) 'title',
       if (served['issue_type'] != issueType) 'issue_type',
@@ -857,14 +893,21 @@ BdGateCreatePlan planBdGateCreate(CreateBead operation) {
   );
 }
 
-/// The `--set-metadata` value of [value] at [key]: a text as it is, a number
-/// or boolean as its JSON literal.
+/// The value the metadata file holds at [key] for [value]: any JSON value
+/// but null, as it is, a map or a list held as that object.
 ///
-/// bd reads a value that spells a number or boolean as that number or
-/// boolean, so a text that spells one is refused, as are null, a map and a
-/// list, which bd cannot hold under one key.
-String bdMetadataValue(Operation operation, String key, Object? value) {
+/// bd's argument form, which other actors still write through, reads a text
+/// that spells a number, boolean or null as that value, so such a text is
+/// refused. A null is refused too: bd would hold it and keep the key, which
+/// no reader tells apart from a key a remove dropped.
+Object bdMetadataValue(Operation operation, String key, Object? value) {
   switch (value) {
+    case null:
+      throw _invalid(
+        operation,
+        '/change',
+        'metadata $key is null; a remove drops the key',
+      );
     case final String text:
       final Object? read;
       try {
@@ -880,16 +923,10 @@ String bdMetadataValue(Operation operation, String key, Object? value) {
         );
       }
       return text;
-    case final num number:
-      return jsonEncode(number);
-    case final bool flag:
-      return '$flag';
+    case num() || bool() || Map<String, Object?>() || List<Object?>():
+      return value;
     default:
-      throw _invalid(
-        operation,
-        '/change',
-        'metadata $key is a text, a number or a boolean',
-      );
+      throw _invalid(operation, '/change', 'metadata $key is not a JSON value');
   }
 }
 
@@ -933,6 +970,24 @@ void _refuseNul(Operation operation, List<List<String>> calls) {
         throw _invalid(operation, '', 'bd takes no argument holding NUL');
       }
     }
+  }
+}
+
+/// Refuses [value], the metadata a write sets, when a key or a text anywhere
+/// in it holds NUL, which bd cannot store.
+void _refuseNulIn(Operation operation, Object? value) {
+  switch (value) {
+    case final String text when text.contains('\u0000'):
+      throw _invalid(operation, '', 'bd takes no text holding NUL');
+    case final Map<String, Object?> map:
+      for (final MapEntry(:key, value: inner) in map.entries) {
+        _refuseNulIn(operation, key);
+        _refuseNulIn(operation, inner);
+      }
+    case final List<Object?> list:
+      for (final inner in list) {
+        _refuseNulIn(operation, inner);
+      }
   }
 }
 

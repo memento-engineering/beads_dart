@@ -7,15 +7,27 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bdp/bd.dart';
 import 'package:bdp/bdp.dart';
+import 'package:bdp/src/authority/bd/bd_writes.dart'
+    show bdMetadataFileArgument;
 import 'package:test/test.dart';
 
 import '../support/real_bd.dart';
 import '../support/scope.dart';
 
 typedef _Opened = ({BdScopeAuthority authority, RecordingCli bd});
+
+/// An argument of bd's metadata file form naming an absolute path.
+final _fileArgument = isA<String>().having(
+  (argument) =>
+      argument.startsWith(bdMetadataFileArgument) &&
+      File(argument.substring(bdMetadataFileArgument.length)).isAbsolute,
+  'a --metadata=@ naming an absolute path',
+  isTrue,
+);
 
 void main() {
   group('journal off', () => _writes(journal: false));
@@ -85,8 +97,8 @@ void _writes({required bool journal}) {
     'change': change,
   }, idempotencyKey: key);
 
-  test('a metadata change merges per key and keeps the key another actor '
-      'set', () async {
+  test('a metadata change merges per key through the metadata file and keeps '
+      'the key another actor set', () async {
     final o = await open();
     if (o == null) return;
     final id = await humanCreate(store!, 'metadata');
@@ -104,14 +116,7 @@ void _writes({required bool journal}) {
     ], key: 'merge');
     expect(receipt.status, 'completed', reason: '${receipt.json}');
     expect(o.bd.writes, [
-      [
-        'update',
-        '--set-metadata=count=2',
-        '--set-metadata=mine=added',
-        '--json',
-        '--',
-        id,
-      ],
+      ['update', _fileArgument, '--json', '--', id],
     ]);
     expect((await humanRow(id))['metadata'], {
       'theirs': 'kept',
@@ -123,6 +128,128 @@ void _writes({required bool journal}) {
       'theirs': 'kept',
       'mine': 'added',
       'count': 2,
+    });
+  });
+
+  test('a metadata object larger than 1 MB is written through the file in one '
+      'bd update and read back equal', () async {
+    final o = await open();
+    if (o == null) return;
+    final value = {
+      'findings': [
+        for (var i = 0; i < 1100; i++) {'id': 'f-$i', 'text': 'x' * 1000},
+      ],
+    };
+    expect(utf8.encode(jsonEncode(value)).length, greaterThan(1 << 20));
+    final id = await humanCreate(store!, 'ledger');
+    await human(store!, [
+      'update',
+      '--set-metadata=theirs=kept',
+      '--json',
+      '--',
+      id,
+    ]);
+    await o.authority.refresh();
+    final receipt = await update(o.authority, id, [
+      {'op': 'add', 'path': '/metadata/ledger', 'value': value},
+      {'op': 'add', 'path': '/labels/-', 'value': 'ledger'},
+    ], key: 'ledger');
+    expect(receipt.status, 'completed', reason: '${receipt.problem}');
+    expect(o.bd.writes, [
+      ['update', '--add-label=ledger', _fileArgument, '--json', '--', id],
+    ]);
+    final row = await humanRow(id);
+    expect(row['metadata'], {'theirs': 'kept', 'ledger': value});
+    expect(row['labels'], contains('ledger'));
+    expect((await o.authority.readBead(url(id))).properties['metadata'], {
+      'theirs': 'kept',
+      'ledger': value,
+    });
+  });
+
+  test('objects and lists, a label add and a label remove land in one bd '
+      'update, and keys the patch does not name are kept', () async {
+    final o = await open();
+    if (o == null) return;
+    final id = await humanCreate(store!, 'objects');
+    await human(store!, ['label', 'add', id, 'old', '--json']);
+    await human(store!, [
+      'update',
+      '--set-metadata=theirs=kept',
+      '--json',
+      '--',
+      id,
+    ]);
+    await o.authority.refresh();
+    final held =
+        (await o.authority.readBead(url(id))).properties['labels']!
+            as List<Object?>;
+    final receipt = await update(o.authority, id, [
+      {
+        'op': 'add',
+        'path': '/metadata/obj',
+        'value': {
+          'a': [1, 'b'],
+        },
+      },
+      {
+        'op': 'add',
+        'path': '/metadata/list',
+        'value': [1, 2],
+      },
+      {'op': 'add', 'path': '/labels/-', 'value': 'new'},
+      {'op': 'remove', 'path': '/labels/${held.indexOf('old')}'},
+    ], key: 'objects');
+    expect(receipt.status, 'completed', reason: '${receipt.json}');
+    expect(o.bd.writes, [
+      [
+        'update',
+        '--add-label=new',
+        '--remove-label=old',
+        _fileArgument,
+        '--json',
+        '--',
+        id,
+      ],
+    ]);
+    final row = await humanRow(id);
+    expect(row['labels'], ['new']);
+    expect(row['metadata'], {
+      'theirs': 'kept',
+      'obj': {
+        'a': [1, 'b'],
+      },
+      'list': [1, 2],
+    });
+    expect((await o.authority.readBead(url(id))).properties['labels'], ['new']);
+  });
+
+  test('a patch that sets and removes metadata keys is the update through the '
+      'file, then one unsetting update, and both land', () async {
+    final o = await open();
+    if (o == null) return;
+    final id = await humanCreate(store!, 'unset');
+    await human(store!, [
+      'update',
+      '--set-metadata=theirs=kept',
+      '--set-metadata=gone=x',
+      '--json',
+      '--',
+      id,
+    ]);
+    await o.authority.refresh();
+    final receipt = await update(o.authority, id, [
+      {'op': 'add', 'path': '/metadata/mine', 'value': 'added'},
+      {'op': 'remove', 'path': '/metadata/gone'},
+    ], key: 'unset');
+    expect(receipt.status, 'completed', reason: '${receipt.json}');
+    expect(o.bd.writes, [
+      ['update', _fileArgument, '--json', '--', id],
+      ['update', '--unset-metadata=gone', '--json', '--', id],
+    ]);
+    expect((await humanRow(id))['metadata'], {
+      'theirs': 'kept',
+      'mine': 'added',
     });
   });
 
@@ -197,7 +324,7 @@ void _writes({required bool journal}) {
   // is made in: on a closed bead the label adds land in the human's own list
   // and the ship comes back as bd's own refusal, carried unchanged.
   test('a closed human bead gains an ordinary label and the export label '
-      'through bd label add, seen in the human\'s own list, and the ship bd '
+      'on one bd update, seen in the human\'s own list, and the ship bd '
       'refuses in proxied-server mode is the write\'s refusal', () async {
     final o = await open();
     if (o == null) return;
@@ -209,8 +336,14 @@ void _writes({required bool journal}) {
       {'op': 'add', 'path': '/labels/-', 'value': 'provides:$id'},
     ], key: 'ship');
     expect(o.bd.writes, [
-      ['label', 'add', '--json', '--', id, 'ready'],
-      ['label', 'add', '--json', '--', id, 'export:$id'],
+      [
+        'update',
+        '--add-label=ready',
+        '--add-label=export:$id',
+        '--json',
+        '--',
+        id,
+      ],
       ['ship', '--json', '--', id],
     ]);
     expect(receipt.status, 'failed', reason: '${receipt.json}');
@@ -410,7 +543,7 @@ void _writes({required bool journal}) {
       expect(writes.first.first, 'create');
       expect(writes.first, contains('--external-ref=bdp:meta:carried'));
       final id = writes.last.last;
-      expect(writes.last, ['update', '--set-metadata=k=v', '--json', '--', id]);
+      expect(writes.last, ['update', _fileArgument, '--json', '--', id]);
       final row = await humanRow(id);
       expect(row['external_ref'], 'bdp:meta:carried');
       expect(row['metadata'], {'k': 'v'});
@@ -428,7 +561,7 @@ void _writes({required bool journal}) {
         if (failing &&
             arguments.first == 'update' &&
             arguments.any(
-              (argument) => argument.startsWith('--set-metadata='),
+              (argument) => argument.startsWith(bdMetadataFileArgument),
             )) {
           failing = false;
           return BdOutput(

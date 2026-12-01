@@ -6,6 +6,13 @@
   store whole only when the journal shows a change, cannot be trusted, or
   thirty intervals have passed; it polls with whole reads otherwise; serve_bd's
   second line names the mode (bdd-cqj).
+- The bd authority writes one patch as one `bd update` (bdd-oz4,
+  `the-bd-authority-writes-a-patch-as-one-bd-update-through-bds-metadata-file`,
+  accepted): metadata through bd's file form `--metadata=@<file>` (any JSON value but
+  null, objects and lists held as objects, no argument size bound), and labels added
+  and removed on that update. A patch that also removes metadata keys removes them on
+  one more update; a create's merge takes the same form; `bd label add` is no longer
+  called.
 
 ## 0.1.0-dev.5
 

@@ -1,10 +1,11 @@
 // A bd that answers from memory, for tests that need no bd on the PATH. It
 // keeps rows as `bd list --json` prints them, answers the verbs the bd
-// authority calls, its gate, label and ship verbs among them, the way bd 1.3
+// authority calls, its gate and ship verbs among them, the way bd 1.3
 // prints them, and records every call. With [FakeBd.journal] on it keeps bd's
 // events journal as bd 1.3.4 does: a row a test edits through `row` journals
 // nothing, as a `bd sql` write would not.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bdp/bd.dart';
 
@@ -23,6 +24,10 @@ final class FakeBd implements BdCli {
 
   /// Every call's arguments, in order.
   final List<List<String>> calls = [];
+
+  /// Every metadata file a `bd update --metadata=@<file>` read, its path and
+  /// the JSON it held, in order.
+  final List<({String path, Object? metadata})> metadataFiles = [];
 
   /// Answers a call before the store does; null passes it on.
   BdOutput? Function(List<String> arguments)? intercept;
@@ -132,32 +137,9 @@ final class FakeBd implements BdCli {
       'update' => _update(arguments),
       'close' => _close(arguments),
       'gate' => _gate(arguments),
-      'label' => _label(arguments),
       'ship' => _ship(arguments),
       _ => _error('unknown command "${arguments.first}"'),
     };
-  }
-
-  /// `bd label add`, refusing the `provides:` prefix bd reserves to its ship
-  /// verb, in bd 1.3.2's own words.
-  BdOutput _label(List<String> arguments) {
-    if (arguments.elementAtOrNull(1) != 'add') {
-      return _error('unknown label command');
-    }
-    final id = _subject(arguments);
-    final label = arguments.last;
-    final found = rows.where((row) => row['id'] == id).firstOrNull;
-    if (found == null) return _error('issue not found: $id');
-    if (label.startsWith('provides:')) {
-      return _error(
-        "'provides:' labels are reserved for cross-project capabilities. "
-        "Hint: use 'bd ship ${label.substring('provides:'.length)}' instead",
-      );
-    }
-    _addLabel(found, label);
-    return _ok([
-      {'status': 'added', 'issue_id': id, 'label': label},
-    ]);
   }
 
   /// `bd ship`: labels the closed bead holding `export:<cap>` with
@@ -332,10 +314,42 @@ final class FakeBd implements BdCli {
     return _ok(row);
   }
 
+  /// `bd update`, as bd 1.3.4 takes it: every refusal is checked before
+  /// anything changes. `--metadata=@<file>` merges the JSON object the file
+  /// holds over the row's metadata, one top-level key at a time, and bd
+  /// refuses it beside `--set-metadata=` or `--unset-metadata=`.
   BdOutput _update(List<String> arguments) {
     final id = _subject(arguments);
     final found = rows.where((row) => row['id'] == id).firstOrNull;
     if (found == null) return _error('issue not found: $id');
+    final files = [
+      for (final argument in arguments)
+        if (argument.startsWith('--metadata=@'))
+          argument.substring('--metadata=@'.length),
+    ];
+    Map<String, Object?>? merge;
+    if (files.isNotEmpty) {
+      if (_flags(arguments, 'set-metadata').isNotEmpty ||
+          _flags(arguments, 'unset-metadata').isNotEmpty) {
+        return _error(
+          'cannot combine --metadata with --set-metadata or --unset-metadata',
+        );
+      }
+      final path = files.last;
+      final Object? read;
+      try {
+        read = jsonDecode(File(path).readAsStringSync());
+      } on Exception catch (error) {
+        return _error('failed to read metadata file $path: $error');
+      }
+      if (read is! Map<String, Object?>) {
+        return _error(
+          'validation failed: metadata merge must be a JSON object',
+        );
+      }
+      metadataFiles.add((path: path, metadata: read));
+      merge = read;
+    }
     for (final (flag, key) in const [
       ('title', 'title'),
       ('description', 'description'),
@@ -370,10 +384,26 @@ final class FakeBd implements BdCli {
     for (final key in _flags(arguments, 'unset-metadata')) {
       metadata.remove(key);
     }
+    if (merge != null) metadata.addAll(merge);
     if (metadata.isEmpty) {
       found.remove('metadata');
     } else {
       found['metadata'] = metadata;
+    }
+    final adds = _flags(arguments, 'add-label');
+    final removes = _flags(arguments, 'remove-label');
+    if (adds.isNotEmpty || removes.isNotEmpty) {
+      final labels = [...?found['labels'] as List<Object?>?];
+      for (final label in adds) {
+        if (!labels.contains(label)) labels.add(label);
+      }
+      removes.forEach(labels.remove);
+      if (labels.isEmpty) {
+        // bd's list omits the labels of a bead that holds none.
+        found.remove('labels');
+      } else {
+        found['labels'] = labels;
+      }
     }
     _touch(found);
     return _ok([found]);
