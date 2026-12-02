@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.6
 
 - The bd authority follows bd's events journal when it is on, reading the
   store whole only when the journal shows a change, cannot be trusted, or
