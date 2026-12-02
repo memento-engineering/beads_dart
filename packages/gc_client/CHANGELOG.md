@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 
 - `GcClient.patchBead` takes `acceptance`, the bead's whole acceptance criteria, set in the same `gc bd update` as its metadata and labels; an empty one is refused. `BeadPatched` records it. Breaking for a class that implements `GcClient`: its `patchBead` must take the parameter.
 
