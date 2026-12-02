@@ -15,6 +15,7 @@ final class Bead {
     this.startedAt,
     this.closedAt,
     this.metadata = const {},
+    this.labels = const [],
     this.dependencies = const [],
   });
 
@@ -31,6 +32,7 @@ final class Bead {
     final id = json['id'];
     if (id is! String || id.isEmpty) return null;
     final metadata = json['metadata'];
+    final labels = json['labels'];
     final dependencies = json['dependencies'];
     return Bead(
       id: id,
@@ -48,6 +50,11 @@ final class Bead {
           for (final MapEntry(:key, :value) in metadata.entries)
             if (value != null) key: value is String ? value : jsonEncode(value),
       },
+      labels: [
+        if (labels is List<Object?>)
+          for (final label in labels)
+            if (label is String) label,
+      ],
       dependencies: [
         if (dependencies is List<Object?>)
           for (final row in dependencies) ?BeadDependency.fromJson(row),
@@ -88,6 +95,11 @@ final class Bead {
   /// The metadata, each value as text: a string as itself, any other value
   /// as its JSON text (`1`, `true`, `["a","b"]`). A `null` value is left out.
   final Map<String, String> metadata;
+
+  /// The labels (`labels`), in the order gc prints them; empty when gc
+  /// prints none. `gc bd show` prints them; `GcClient.listByRoot` asks gc to
+  /// skip them, so a bead it lists has none.
+  final List<String> labels;
 
   /// The beads this bead depends on (`dependencies`), in the order gc prints
   /// them; empty when gc prints none, prints null or prints no list.

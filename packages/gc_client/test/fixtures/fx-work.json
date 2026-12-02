@@ -7,6 +7,7 @@
   "notes": "A note.",
   "status": "open",
   "issue_type": "task",
+  "labels": ["findings:open", "probe"],
   "metadata": {
     "validation_plan": "bash tests/run.sh"
   }

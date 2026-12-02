@@ -38,6 +38,101 @@ List<String> metadataArgs(String id, Map<String, String> metadata) {
   ];
 }
 
+/// The most bytes [patchArgs] puts in its `--metadata` argument. An
+/// argument goes to `gc` on its command line, which the system bounds
+/// (`ARG_MAX`, 1 MiB on macOS, with the environment); this keeps a patch
+/// well inside that bound and still holds a findings ledger at its 512 KiB
+/// ceiling beside the other keys of one write.
+const patchMetadataLimit = 768 * 1024;
+
+/// `gc bd update <id> --metadata <json>`, then `--add-label <label>` for each
+/// label of [addLabels] and `--remove-label <label>` for each of
+/// [removeLabels], each in its order: [metadata] as one JSON object, left
+/// out when empty.
+///
+/// The metadata rides as an argument because `gc bd` refuses bd's file form
+/// (`@file`): gc validates the JSON before the write and cannot read a file
+/// to do so.
+///
+/// An [ArgumentError] when the patch changes nothing; a key is empty; a
+/// value is null (bd would keep the key) or not a JSON value; the metadata's
+/// JSON text takes more than [patchMetadataLimit] bytes; a label is empty or
+/// holds a comma, a double quote or a line break (gc reads a label flag as a
+/// comma-separated list); or a label is both added and removed.
+List<String> patchArgs(
+  String id, {
+  Map<String, Object?> metadata = const {},
+  Set<String> addLabels = const {},
+  Set<String> removeLabels = const {},
+}) {
+  if (metadata.isEmpty && addLabels.isEmpty && removeLabels.isEmpty) {
+    throw ArgumentError('the patch changes nothing');
+  }
+  for (final MapEntry(:key, :value) in metadata.entries) {
+    if (key.isEmpty) {
+      throw ArgumentError.value(key, 'metadata', 'is not a metadata key');
+    }
+    if (value == null) {
+      throw ArgumentError.value(
+        value,
+        'metadata',
+        'sets $key to null, which bd would keep as a key',
+      );
+    }
+    if (!_isJson(value)) {
+      throw ArgumentError.value(
+        value,
+        'metadata',
+        'sets $key to no JSON value',
+      );
+    }
+  }
+  for (final label in [...addLabels, ...removeLabels]) {
+    if (label.isEmpty || label.contains(RegExp('[,"\r\n]'))) {
+      throw ArgumentError.value(
+        label,
+        'labels',
+        'is not a label gc reads whole',
+      );
+    }
+  }
+  final both = addLabels.intersection(removeLabels);
+  if (both.isNotEmpty) {
+    throw ArgumentError.value(
+      both.join(', '),
+      'labels',
+      'are both added and removed',
+    );
+  }
+  final json = metadata.isEmpty ? null : jsonEncode(metadata);
+  if (json != null && utf8.encode(json).length > patchMetadataLimit) {
+    throw ArgumentError.value(
+      '${utf8.encode(json).length} bytes',
+      'metadata',
+      'takes more than $patchMetadataLimit bytes as JSON',
+    );
+  }
+  return [
+    'bd',
+    'update',
+    id,
+    if (json != null) ...['--metadata', json],
+    for (final label in addLabels) ...['--add-label', label],
+    for (final label in removeLabels) ...['--remove-label', label],
+  ];
+}
+
+/// Whether [value] is a JSON value: a string, a boolean, null, a whole or a
+/// finite number, or a list or a string-keyed map of JSON values.
+bool _isJson(Object? value) => switch (value) {
+  null || String() || bool() || int() => true,
+  double() => value.isFinite,
+  List<Object?>() => value.every(_isJson),
+  Map<Object?, Object?>() =>
+    value.keys.every((key) => key is String) && value.values.every(_isJson),
+  _ => false,
+};
+
 /// `gc bd update <id> --append-notes <text>`
 List<String> notesArgs(String id, String text) => [
   'bd',

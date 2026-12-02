@@ -81,6 +81,14 @@ void main() {
     await gc.release('fx-root', status: 'in_progress');
     await gc.appendNotes('fx-work', 'a note');
     await gc.mail('human', 'a subject', 'a body');
+    await gc.patchBead(
+      'fx-work',
+      metadata: {
+        'example.ledger': {'n': 1},
+      },
+      addLabels: {'findings:open'},
+      removeLabels: {'findings:waiting'},
+    );
     expect(logged(), [
       'bd update fx-step --set-metadata example.a=1 '
           '--set-metadata example.b=two words',
@@ -91,6 +99,8 @@ void main() {
       'bd update fx-root --status in_progress --assignee  --force',
       'bd update fx-work --append-notes a note',
       'mail send human -s a subject -m a body',
+      'bd update fx-work --metadata {"example.ledger":{"n":1}} '
+          '--add-label findings:open --remove-label findings:waiting',
     ]);
   });
 

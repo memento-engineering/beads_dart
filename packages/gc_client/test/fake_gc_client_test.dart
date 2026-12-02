@@ -46,6 +46,12 @@ void main() {
       });
     });
 
+    test('serves the labels gc bd show prints, and none when it prints '
+        'none', () async {
+      expect((await gc.showBead('fx-work')).labels, ['findings:open', 'probe']);
+      expect((await gc.showBead('fx-step')).labels, isEmpty);
+    });
+
     test('serves the dependency rows gc bd show prints', () async {
       final bead = await gc.showBead('fx-blocked');
       expect(bead.id, 'fx-blocked');
@@ -196,6 +202,45 @@ void main() {
       });
     });
 
+    test('a patch is recorded whole, as one write, its metadata as JSON '
+        'reads it back', () async {
+      final ledger = <String, Object?>{'schema': 1, 'findings': <Object?>[]};
+      await gc.patchBead(
+        'fx-work',
+        metadata: {'houston.findings': ledger, 'houston.note': 'two words'},
+        addLabels: {'findings:open'},
+        removeLabels: {'findings:waiting'},
+      );
+      ledger['schema'] = 2;
+      expect(gc.mutations, [
+        BeadPatched(
+          'fx-work',
+          metadata: {
+            'houston.findings': {'schema': 1, 'findings': <Object?>[]},
+            'houston.note': 'two words',
+          },
+          addLabels: {'findings:open'},
+          removeLabels: {'findings:waiting'},
+        ),
+      ]);
+      expect(
+        gc.mutations.single,
+        isNot(BeadPatched('fx-work', addLabels: {'findings:open'})),
+      );
+    });
+
+    test('patchBead refuses what patchArgs refuses, recording nothing', () {
+      for (final patch in <Future<void> Function()>[
+        () => gc.patchBead('fx-step'),
+        () => gc.patchBead('fx-step', metadata: {'k': null}),
+        () => gc.patchBead('fx-step', addLabels: {'a,b'}),
+        () => gc.patchBead('fx-step', addLabels: {'x'}, removeLabels: {'x'}),
+      ]) {
+        expect(patch, throwsArgumentError);
+      }
+      expect(gc.mutations, isEmpty);
+    });
+
     test('metadata is recorded in the order it was set', () async {
       await gc.updateMetadata('fx-step', {'a': '1', 'b': '2'});
       expect(
@@ -249,9 +294,13 @@ void main() {
         refusing.release('fx-step', status: 'open'),
         throwsA(refused),
       );
+      await expectLater(
+        refusing.patchBead('fx-step', addLabels: {'l'}),
+        throwsA(refused),
+      );
       await refusing.updateMetadata('fx-work', {'k': 'v'});
       await refusing.mail('human', 's', 'b');
-      expect(refusing.mutations, hasLength(6));
+      expect(refusing.mutations, hasLength(7));
     });
   });
 

@@ -23,6 +23,23 @@ abstract interface class GcClient {
   /// is empty or one of its keys is empty or holds a `=`.
   Future<void> updateMetadata(String id, Map<String, String> metadata);
 
+  /// Patches bead [id] in one `gc bd update`: merges [metadata] into its
+  /// metadata one top-level key at a time, keeping every key [metadata] does
+  /// not name and holding an object or a list as that object, adds
+  /// [addLabels] and removes [removeLabels].
+  ///
+  /// A value may be any JSON value but null. Throws an [ArgumentError],
+  /// before anything is written, when the patch changes nothing, a key is
+  /// empty, a value is null or not JSON, the metadata's JSON text is too
+  /// large to pass to gc, a label is empty or holds a comma, a double quote
+  /// or a line break, or one label is both added and removed.
+  Future<void> patchBead(
+    String id, {
+    Map<String, Object?> metadata = const {},
+    Set<String> addLabels = const {},
+    Set<String> removeLabels = const {},
+  });
+
   /// Appends [text] to the notes of bead [id].
   Future<void> appendNotes(String id, String text);
 
