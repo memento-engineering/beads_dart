@@ -90,6 +90,10 @@ void main() {
       removeLabels: {'findings:waiting'},
     );
     await gc.patchBead('fx-work', acceptance: '- [ ] it works');
+    expect(
+      await gc.createBead(title: 'A follow-up', dependsOn: ['fx-work']),
+      'fx-new-1',
+    );
     expect(logged(), [
       'bd update fx-step --set-metadata example.a=1 '
           '--set-metadata example.b=two words',
@@ -103,6 +107,8 @@ void main() {
       'bd update fx-work --metadata {"example.ledger":{"n":1}} '
           '--add-label findings:open --remove-label findings:waiting',
       'bd update fx-work --acceptance - [ ] it works',
+      'bd create --title A follow-up --type task --priority 2 '
+          '--deps blocked-by:fx-work --json',
     ]);
   });
 

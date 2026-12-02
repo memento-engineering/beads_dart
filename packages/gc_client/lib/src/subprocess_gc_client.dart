@@ -86,6 +86,32 @@ final class SubprocessGcClient implements GcClient {
   );
 
   @override
+  Future<String> createBead({
+    required String title,
+    String type = 'task',
+    int priority = 2,
+    String? description,
+    String? acceptance,
+    Map<String, Object?> metadata = const {},
+    Set<String> labels = const {},
+    String? externalRef,
+    List<String> dependsOn = const [],
+  }) async {
+    final args = createArgs(
+      title: title,
+      type: type,
+      priority: priority,
+      description: description,
+      acceptance: acceptance,
+      metadata: metadata,
+      labels: labels,
+      externalRef: externalRef,
+      dependsOn: dependsOn,
+    );
+    return readCreatedId(args, await _call(args));
+  }
+
+  @override
   Future<void> appendNotes(String id, String text) =>
       _call(notesArgs(id, text));
 

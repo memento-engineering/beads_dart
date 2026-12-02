@@ -4,6 +4,8 @@
 # bash seat's `gc` command lines that SubprocessGcClient (packages/gc_client) runs:
 #
 #   bd show <id> --json   -> prints $GC_FIXTURES/<id>.json (exit 1 if absent)
+#   bd create ...          -> records the invocation, prints {"id":"$FAKE_GC_CREATE_ID"}
+#                             (fx-new-1 unset); exit 1 when $FAKE_GC_FAIL_CREATE is set
 #   bd update <id> ...     -> records the invocation to $FAKE_GC_LOG, exit 0
 #                             (exit 1 when <id> is $FAKE_GC_FAIL_UPDATE: a store refusing the write)
 #   mail send <...>        -> records the invocation to $FAKE_GC_LOG, exit 0
@@ -43,6 +45,13 @@ case "$sub $verb" in
     shift 2
     _log "bd update $*"
     [ -n "${FAKE_GC_FAIL_UPDATE:-}" ] && [ "${1:-}" = "$FAKE_GC_FAIL_UPDATE" ] && exit 1
+    exit 0
+    ;;
+  "bd create")
+    shift 2
+    _log "bd create $*"
+    [ -n "${FAKE_GC_FAIL_CREATE:-}" ] && exit 1
+    printf '{"id":"%s","title":"created"}\n' "${FAKE_GC_CREATE_ID:-fx-new-1}"
     exit 0
     ;;
   "mail send")

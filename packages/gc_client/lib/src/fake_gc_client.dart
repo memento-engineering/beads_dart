@@ -27,6 +27,9 @@ import 'model.dart';
 ///   `no_work`, acknowledged when it was asked to be.
 /// * [sling] records a [Slung] and answers [slingExitCode], as the bash fake
 ///   logs `sling <args>` and exits `FAKE_GC_SLING_RC`.
+/// * [createBead] records a [BeadCreated] and answers the id `fx-new-<n>`,
+///   counting from 1 for each create this fake records; with [refuseCreates]
+///   it records the create, then refuses it, as `gc bd create` exiting 1.
 final class FakeGcClient implements GcClient {
   /// Creates the fake over the fixture directory [fixtures]. Each of [claims]
   /// must be a [HookClaim] or a [GcException]; anything else is an
@@ -36,6 +39,7 @@ final class FakeGcClient implements GcClient {
     Iterable<Object> claims = const [],
     this.refuseWrites = const {},
     this.slingExitCode = 0,
+    this.refuseCreates = false,
   }) : _claims = Queue.of(claims) {
     for (final claim in _claims) {
       if (claim is! HookClaim && claim is! GcException) {
@@ -58,6 +62,10 @@ final class FakeGcClient implements GcClient {
   /// The exit status [sling] answers with, as `FAKE_GC_SLING_RC` sets the
   /// bash fake's.
   final int slingExitCode;
+
+  /// Whether [createBead] is refused, as `FAKE_GC_FAIL_CREATE` refuses it in
+  /// the bash fake.
+  final bool refuseCreates;
 
   /// Every store write and mail so far, in call order.
   final List<GcMutation> mutations = [];
@@ -108,6 +116,48 @@ final class FakeGcClient implements GcClient {
         acceptance: acceptance,
       ),
     );
+  }
+
+  @override
+  Future<String> createBead({
+    required String title,
+    String type = 'task',
+    int priority = 2,
+    String? description,
+    String? acceptance,
+    Map<String, Object?> metadata = const {},
+    Set<String> labels = const {},
+    String? externalRef,
+    List<String> dependsOn = const [],
+  }) async {
+    final args = createArgs(
+      title: title,
+      type: type,
+      priority: priority,
+      description: description,
+      acceptance: acceptance,
+      metadata: metadata,
+      labels: labels,
+      externalRef: externalRef,
+      dependsOn: dependsOn,
+    );
+    final id = 'fx-new-${mutations.whereType<BeadCreated>().length + 1}';
+    mutations.add(
+      BeadCreated(
+        id,
+        title: title,
+        type: type,
+        priority: priority,
+        description: description,
+        acceptance: acceptance,
+        metadata: metadata,
+        labels: labels,
+        externalRef: externalRef,
+        dependsOn: dependsOn,
+      ),
+    );
+    if (refuseCreates) throw gcFailure(args, 1, '');
+    return id;
   }
 
   @override
@@ -281,6 +331,92 @@ final class BeadPatched extends GcMutation {
   String toString() =>
       'BeadPatched($id, ${jsonEncode(metadata)}, +$addLabels, -$removeLabels'
       '${acceptance == null ? '' : ', acceptance: $acceptance'})';
+}
+
+/// [GcClient.createBead] created bead [id], the id the fake answered, with
+/// the fields it was given.
+final class BeadCreated extends GcMutation {
+  /// Records the create of bead [id]; [metadata] is kept as its JSON text
+  /// reads back.
+  BeadCreated(
+    this.id, {
+    required this.title,
+    this.type = 'task',
+    this.priority = 2,
+    this.description,
+    this.acceptance,
+    Map<String, Object?> metadata = const {},
+    Set<String> labels = const {},
+    this.externalRef,
+    List<String> dependsOn = const [],
+  }) : metadata = Map.unmodifiable(
+         jsonDecode(jsonEncode(metadata)) as Map<String, Object?>,
+       ),
+       labels = Set.unmodifiable(labels),
+       dependsOn = List.unmodifiable(dependsOn);
+
+  /// The id the fake answered.
+  final String id;
+
+  /// The title.
+  final String title;
+
+  /// The issue type.
+  final String type;
+
+  /// The priority, 0 to 4.
+  final int priority;
+
+  /// The description, or null when none was given.
+  final String? description;
+
+  /// The acceptance criteria, or null when none were given.
+  final String? acceptance;
+
+  /// The metadata, by top-level key, in the order given.
+  final Map<String, Object?> metadata;
+
+  /// The labels.
+  final Set<String> labels;
+
+  /// The external ref, or null when none was given.
+  final String? externalRef;
+
+  /// The beads the new bead depends on (`blocks`), in order.
+  final List<String> dependsOn;
+
+  @override
+  bool operator ==(Object other) =>
+      other is BeadCreated &&
+      other.id == id &&
+      other.title == title &&
+      other.type == type &&
+      other.priority == priority &&
+      other.description == description &&
+      other.acceptance == acceptance &&
+      jsonEncode(other.metadata) == jsonEncode(metadata) &&
+      _sameSet(other.labels, labels) &&
+      other.externalRef == externalRef &&
+      other.dependsOn.join('\n') == dependsOn.join('\n');
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    title,
+    type,
+    priority,
+    description,
+    acceptance,
+    jsonEncode(metadata),
+    Object.hashAllUnordered(labels),
+    externalRef,
+    Object.hashAll(dependsOn),
+  );
+
+  @override
+  String toString() =>
+      'BeadCreated($id, $title, $type, P$priority, ${jsonEncode(metadata)}, '
+      '$labels, deps: $dependsOn)';
 }
 
 /// [GcClient.appendNotes] appended [text] to bead [id].

@@ -43,6 +43,28 @@ abstract interface class GcClient {
     String? acceptance,
   });
 
+  /// Creates a bead in one `gc bd create` and completes with its id: [title],
+  /// [type] and [priority], with [description], [acceptance], [metadata]
+  /// (any JSON value but null, an object held as itself), [labels] and
+  /// [externalRef] when given, and a `blocks` dependency on each bead of
+  /// [dependsOn], so the new bead waits on each of them.
+  ///
+  /// Throws an [ArgumentError], before anything is written, when [title] or
+  /// [type] is empty or [title] is not one line, [priority] is not 0 to 4, a
+  /// text is given empty, the metadata or a label breaks a rule [patchBead]
+  /// holds, or an id of [dependsOn] is empty or holds a comma or space.
+  Future<String> createBead({
+    required String title,
+    String type = 'task',
+    int priority = 2,
+    String? description,
+    String? acceptance,
+    Map<String, Object?> metadata = const {},
+    Set<String> labels = const {},
+    String? externalRef,
+    List<String> dependsOn = const [],
+  });
+
   /// Appends [text] to the notes of bead [id].
   Future<void> appendNotes(String id, String text);
 

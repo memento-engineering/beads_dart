@@ -131,6 +131,63 @@ void main() {
             ['bd', 'update', 'b-1', '--acceptance', '- [ ] it works'],
           ),
           (
+            'createBead',
+            (gc) => gc.createBead(
+              title: 'A follow-up',
+              type: 'bug',
+              priority: 3,
+              description: 'line one\nline two',
+              acceptance: '- [ ] it works',
+              metadata: {
+                'validation_plan': 'bash tests/run.sh',
+                'k.of': {'finding': 'F2'},
+              },
+              labels: {'findings:followup'},
+              externalRef: 'gh-61',
+              dependsOn: ['b-1', 'b-2'],
+            ),
+            '{"id":"b-9"}',
+            [
+              'bd',
+              'create',
+              '--title',
+              'A follow-up',
+              '--type',
+              'bug',
+              '--priority',
+              '3',
+              '--description',
+              'line one\nline two',
+              '--acceptance',
+              '- [ ] it works',
+              '--metadata',
+              '{"validation_plan":"bash tests/run.sh","k.of":{"finding":"F2"}}',
+              '--labels',
+              'findings:followup',
+              '--external-ref',
+              'gh-61',
+              '--deps',
+              'blocked-by:b-1,blocked-by:b-2',
+              '--json',
+            ],
+          ),
+          (
+            'createBead, title only',
+            (gc) => gc.createBead(title: 'T'),
+            '{"id":"b-9"}',
+            [
+              'bd',
+              'create',
+              '--title',
+              'T',
+              '--type',
+              'task',
+              '--priority',
+              '2',
+              '--json',
+            ],
+          ),
+          (
             'patchBead, labels only',
             (gc) => gc.patchBead('b-1', removeLabels: {'findings:open'}),
             '',
@@ -333,6 +390,48 @@ void main() {
       );
     }
     expect(() => gc.patchBead('b-1', acceptance: ''), throwsArgumentError);
+    expect(runner.runs, isEmpty);
+  });
+
+  test('createBead answers the id gc printed, and fails on an answer '
+      'without one', () async {
+    for (final stdout in ['{"id":"b-9","title":"T"}', '[{"id":"b-9"}]']) {
+      final runner = Runner(stdout: stdout);
+      expect(
+        await SubprocessGcClient(runner: runner.call).createBead(title: 'T'),
+        'b-9',
+      );
+    }
+    for (final stdout in ['', '{}', '{"id":""}', 'b-9']) {
+      await expectLater(
+        SubprocessGcClient(
+          runner: Runner(stdout: stdout).call,
+        ).createBead(title: 'T'),
+        throwsA(isA<GcTransportException>()),
+      );
+    }
+  });
+
+  test('createBead refuses a create gc would misread and runs nothing', () {
+    final runner = Runner();
+    final gc = SubprocessGcClient(runner: runner.call);
+    for (final create in <Future<String> Function()>[
+      () => gc.createBead(title: ''),
+      () => gc.createBead(title: 'a\nb'),
+      () => gc.createBead(title: 'T', type: ''),
+      () => gc.createBead(title: 'T', priority: 5),
+      () => gc.createBead(title: 'T', priority: -1),
+      () => gc.createBead(title: 'T', description: ''),
+      () => gc.createBead(title: 'T', acceptance: ''),
+      () => gc.createBead(title: 'T', externalRef: ''),
+      () => gc.createBead(title: 'T', metadata: {'k': null}),
+      () => gc.createBead(title: 'T', labels: {'a,b'}),
+      () => gc.createBead(title: 'T', dependsOn: ['']),
+      () => gc.createBead(title: 'T', dependsOn: ['a,b']),
+      () => gc.createBead(title: 'T', dependsOn: ['a b']),
+    ]) {
+      expect(create, throwsArgumentError);
+    }
     expect(runner.runs, isEmpty);
   });
 
