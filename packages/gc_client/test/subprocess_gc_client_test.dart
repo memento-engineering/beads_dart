@@ -102,6 +102,35 @@ void main() {
             ],
           ),
           (
+            'patchBead, with acceptance',
+            (gc) => gc.patchBead(
+              'b-1',
+              metadata: {
+                'k.spec': {'schema': 1},
+              },
+              acceptance: '- [ ] one\n- [ ] two',
+              addLabels: {'l'},
+            ),
+            '',
+            [
+              'bd',
+              'update',
+              'b-1',
+              '--metadata',
+              '{"k.spec":{"schema":1}}',
+              '--acceptance',
+              '- [ ] one\n- [ ] two',
+              '--add-label',
+              'l',
+            ],
+          ),
+          (
+            'patchBead, acceptance only',
+            (gc) => gc.patchBead('b-1', acceptance: '- [ ] it works'),
+            '',
+            ['bd', 'update', 'b-1', '--acceptance', '- [ ] it works'],
+          ),
+          (
             'patchBead, labels only',
             (gc) => gc.patchBead('b-1', removeLabels: {'findings:open'}),
             '',
@@ -303,6 +332,7 @@ void main() {
         reason: '$metadata +$add -$remove',
       );
     }
+    expect(() => gc.patchBead('b-1', acceptance: ''), throwsArgumentError);
     expect(runner.runs, isEmpty);
   });
 

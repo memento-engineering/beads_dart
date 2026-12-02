@@ -88,12 +88,14 @@ final class FakeGcClient implements GcClient {
     Map<String, Object?> metadata = const {},
     Set<String> addLabels = const {},
     Set<String> removeLabels = const {},
+    String? acceptance,
   }) {
     final args = patchArgs(
       id,
       metadata: metadata,
       addLabels: addLabels,
       removeLabels: removeLabels,
+      acceptance: acceptance,
     );
     return _write(
       id,
@@ -103,6 +105,7 @@ final class FakeGcClient implements GcClient {
         metadata: metadata,
         addLabels: addLabels,
         removeLabels: removeLabels,
+        acceptance: acceptance,
       ),
     );
   }
@@ -223,8 +226,9 @@ final class MetadataUpdated extends GcMutation {
   String toString() => 'MetadataUpdated($id, $metadata)';
 }
 
-/// [GcClient.patchBead] merged [metadata] into bead [id], added [addLabels]
-/// and removed [removeLabels], in one write.
+/// [GcClient.patchBead] merged [metadata] into bead [id], set its
+/// [acceptance] when not null, added [addLabels] and removed
+/// [removeLabels], in one write.
 final class BeadPatched extends GcMutation {
   /// Records the patch of bead [id]; [metadata] is kept as its JSON text
   /// reads back, so a later change to the caller's map does not reach it.
@@ -233,6 +237,7 @@ final class BeadPatched extends GcMutation {
     Map<String, Object?> metadata = const {},
     Set<String> addLabels = const {},
     Set<String> removeLabels = const {},
+    this.acceptance,
   }) : metadata = Map.unmodifiable(
          jsonDecode(jsonEncode(metadata)) as Map<String, Object?>,
        ),
@@ -251,13 +256,17 @@ final class BeadPatched extends GcMutation {
   /// The labels removed.
   final Set<String> removeLabels;
 
+  /// The acceptance criteria set, or null when the patch left them.
+  final String? acceptance;
+
   @override
   bool operator ==(Object other) =>
       other is BeadPatched &&
       other.id == id &&
       jsonEncode(other.metadata) == jsonEncode(metadata) &&
       _sameSet(other.addLabels, addLabels) &&
-      _sameSet(other.removeLabels, removeLabels);
+      _sameSet(other.removeLabels, removeLabels) &&
+      other.acceptance == acceptance;
 
   @override
   int get hashCode => Object.hash(
@@ -265,11 +274,13 @@ final class BeadPatched extends GcMutation {
     jsonEncode(metadata),
     Object.hashAllUnordered(addLabels),
     Object.hashAllUnordered(removeLabels),
+    acceptance,
   );
 
   @override
   String toString() =>
-      'BeadPatched($id, ${jsonEncode(metadata)}, +$addLabels, -$removeLabels)';
+      'BeadPatched($id, ${jsonEncode(metadata)}, +$addLabels, -$removeLabels'
+      '${acceptance == null ? '' : ', acceptance: $acceptance'})';
 }
 
 /// [GcClient.appendNotes] appended [text] to bead [id].

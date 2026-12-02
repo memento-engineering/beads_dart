@@ -89,6 +89,7 @@ void main() {
       addLabels: {'findings:open'},
       removeLabels: {'findings:waiting'},
     );
+    await gc.patchBead('fx-work', acceptance: '- [ ] it works');
     expect(logged(), [
       'bd update fx-step --set-metadata example.a=1 '
           '--set-metadata example.b=two words',
@@ -101,6 +102,7 @@ void main() {
       'mail send human -s a subject -m a body',
       'bd update fx-work --metadata {"example.ledger":{"n":1}} '
           '--add-label findings:open --remove-label findings:waiting',
+      'bd update fx-work --acceptance - [ ] it works',
     ]);
   });
 

@@ -229,6 +229,23 @@ void main() {
       );
     });
 
+    test('a patch records the acceptance it sets, and a patch without one '
+        'differs', () async {
+      await gc.patchBead('fx-work', acceptance: '- [ ] it works');
+      expect(gc.mutations, [
+        BeadPatched('fx-work', acceptance: '- [ ] it works'),
+      ]);
+      expect(
+        gc.mutations.single,
+        isNot(BeadPatched('fx-work', acceptance: '- [ ] other')),
+      );
+      expect(
+        () => gc.patchBead('fx-work', acceptance: ''),
+        throwsArgumentError,
+      );
+      expect(gc.mutations, hasLength(1));
+    });
+
     test('patchBead refuses what patchArgs refuses, recording nothing', () {
       for (final patch in <Future<void> Function()>[
         () => gc.patchBead('fx-step'),

@@ -45,16 +45,18 @@ List<String> metadataArgs(String id, Map<String, String> metadata) {
 /// ceiling beside the other keys of one write.
 const patchMetadataLimit = 768 * 1024;
 
-/// `gc bd update <id> --metadata <json>`, then `--add-label <label>` for each
-/// label of [addLabels] and `--remove-label <label>` for each of
-/// [removeLabels], each in its order: [metadata] as one JSON object, left
-/// out when empty.
+/// `gc bd update <id> --metadata <json> --acceptance <text>`, then
+/// `--add-label <label>` for each label of [addLabels] and
+/// `--remove-label <label>` for each of [removeLabels], each in its order:
+/// [metadata] as one JSON object, left out when empty, and [acceptance] as
+/// the bead's whole acceptance criteria, left out when null.
 ///
 /// The metadata rides as an argument because `gc bd` refuses bd's file form
 /// (`@file`): gc validates the JSON before the write and cannot read a file
 /// to do so.
 ///
-/// An [ArgumentError] when the patch changes nothing; a key is empty; a
+/// An [ArgumentError] when the patch changes nothing; [acceptance] is empty
+/// (gc reads an empty flag as no change); a key is empty; a
 /// value is null (bd would keep the key) or not a JSON value; the metadata's
 /// JSON text takes more than [patchMetadataLimit] bytes; a label is empty or
 /// holds a comma, a double quote or a line break (gc reads a label flag as a
@@ -64,9 +66,20 @@ List<String> patchArgs(
   Map<String, Object?> metadata = const {},
   Set<String> addLabels = const {},
   Set<String> removeLabels = const {},
+  String? acceptance,
 }) {
-  if (metadata.isEmpty && addLabels.isEmpty && removeLabels.isEmpty) {
+  if (metadata.isEmpty &&
+      addLabels.isEmpty &&
+      removeLabels.isEmpty &&
+      acceptance == null) {
     throw ArgumentError('the patch changes nothing');
+  }
+  if (acceptance != null && acceptance.isEmpty) {
+    throw ArgumentError.value(
+      acceptance,
+      'acceptance',
+      'is empty, which gc would read as no change',
+    );
   }
   for (final MapEntry(:key, :value) in metadata.entries) {
     if (key.isEmpty) {
@@ -117,6 +130,7 @@ List<String> patchArgs(
     'update',
     id,
     if (json != null) ...['--metadata', json],
+    if (acceptance != null) ...['--acceptance', acceptance],
     for (final label in addLabels) ...['--add-label', label],
     for (final label in removeLabels) ...['--remove-label', label],
   ];
