@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'command.dart';
@@ -80,6 +81,31 @@ final class FakeGcClient implements GcClient {
   @override
   Future<void> updateMetadata(String id, Map<String, String> metadata) =>
       _write(id, metadataArgs(id, metadata), MetadataUpdated(id, metadata));
+
+  @override
+  Future<void> patchBead(
+    String id, {
+    Map<String, Object?> metadata = const {},
+    Set<String> addLabels = const {},
+    Set<String> removeLabels = const {},
+  }) {
+    final args = patchArgs(
+      id,
+      metadata: metadata,
+      addLabels: addLabels,
+      removeLabels: removeLabels,
+    );
+    return _write(
+      id,
+      args,
+      BeadPatched(
+        id,
+        metadata: metadata,
+        addLabels: addLabels,
+        removeLabels: removeLabels,
+      ),
+    );
+  }
 
   @override
   Future<void> appendNotes(String id, String text) =>
@@ -195,6 +221,55 @@ final class MetadataUpdated extends GcMutation {
 
   @override
   String toString() => 'MetadataUpdated($id, $metadata)';
+}
+
+/// [GcClient.patchBead] merged [metadata] into bead [id], added [addLabels]
+/// and removed [removeLabels], in one write.
+final class BeadPatched extends GcMutation {
+  /// Records the patch of bead [id]; [metadata] is kept as its JSON text
+  /// reads back, so a later change to the caller's map does not reach it.
+  BeadPatched(
+    this.id, {
+    Map<String, Object?> metadata = const {},
+    Set<String> addLabels = const {},
+    Set<String> removeLabels = const {},
+  }) : metadata = Map.unmodifiable(
+         jsonDecode(jsonEncode(metadata)) as Map<String, Object?>,
+       ),
+       addLabels = Set.unmodifiable(addLabels),
+       removeLabels = Set.unmodifiable(removeLabels);
+
+  /// The bead written to.
+  final String id;
+
+  /// The metadata merged, by top-level key, in the order given.
+  final Map<String, Object?> metadata;
+
+  /// The labels added.
+  final Set<String> addLabels;
+
+  /// The labels removed.
+  final Set<String> removeLabels;
+
+  @override
+  bool operator ==(Object other) =>
+      other is BeadPatched &&
+      other.id == id &&
+      jsonEncode(other.metadata) == jsonEncode(metadata) &&
+      _sameSet(other.addLabels, addLabels) &&
+      _sameSet(other.removeLabels, removeLabels);
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    jsonEncode(metadata),
+    Object.hashAllUnordered(addLabels),
+    Object.hashAllUnordered(removeLabels),
+  );
+
+  @override
+  String toString() =>
+      'BeadPatched($id, ${jsonEncode(metadata)}, +$addLabels, -$removeLabels)';
 }
 
 /// [GcClient.appendNotes] appended [text] to bead [id].
@@ -333,6 +408,9 @@ final class Slung extends GcMutation {
   @override
   String toString() => 'Slung($args)';
 }
+
+bool _sameSet(Set<String> a, Set<String> b) =>
+    a.length == b.length && a.containsAll(b);
 
 Iterable<String> _pairs(Map<String, String> metadata) => [
   for (final MapEntry(:key, :value) in metadata.entries) '$key=$value',

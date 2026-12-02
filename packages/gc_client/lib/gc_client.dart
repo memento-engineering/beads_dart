@@ -4,9 +4,10 @@
 /// [SubprocessGcClient] is the transport that spawns `gc`. The in-process
 /// test double, `FakeGcClient`, is in `package:gc_client/testing.dart`.
 /// [withoutBanners] reads any command's stderr the way the seam reads gc's.
+/// [patchMetadataLimit] bounds the metadata one [GcClient.patchBead] carries.
 library;
 
-export 'src/command.dart' show withoutBanners;
+export 'src/command.dart' show patchMetadataLimit, withoutBanners;
 export 'src/exceptions.dart';
 export 'src/gc_client.dart';
 export 'src/model.dart';

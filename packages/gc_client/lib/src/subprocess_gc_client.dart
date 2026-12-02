@@ -69,6 +69,21 @@ final class SubprocessGcClient implements GcClient {
       _call(metadataArgs(id, metadata));
 
   @override
+  Future<void> patchBead(
+    String id, {
+    Map<String, Object?> metadata = const {},
+    Set<String> addLabels = const {},
+    Set<String> removeLabels = const {},
+  }) => _call(
+    patchArgs(
+      id,
+      metadata: metadata,
+      addLabels: addLabels,
+      removeLabels: removeLabels,
+    ),
+  );
+
+  @override
   Future<void> appendNotes(String id, String text) =>
       _call(notesArgs(id, text));
 

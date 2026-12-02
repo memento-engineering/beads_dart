@@ -72,6 +72,42 @@ void main() {
             ],
           ),
           (
+            'patchBead',
+            (gc) => gc.patchBead(
+              'b-1',
+              metadata: {
+                'k.ledger': {
+                  'findings': [1, 'two'],
+                  'ok': true,
+                },
+                'k.text': 'true, as text',
+              },
+              addLabels: {'findings:open', 'findings:waiting'},
+              removeLabels: {'stale'},
+            ),
+            '',
+            [
+              'bd',
+              'update',
+              'b-1',
+              '--metadata',
+              '{"k.ledger":{"findings":[1,"two"],"ok":true},'
+                  '"k.text":"true, as text"}',
+              '--add-label',
+              'findings:open',
+              '--add-label',
+              'findings:waiting',
+              '--remove-label',
+              'stale',
+            ],
+          ),
+          (
+            'patchBead, labels only',
+            (gc) => gc.patchBead('b-1', removeLabels: {'findings:open'}),
+            '',
+            ['bd', 'update', 'b-1', '--remove-label', 'findings:open'],
+          ),
+          (
             'appendNotes',
             (gc) => gc.appendNotes('b-1', 'a\nnote'),
             '',
@@ -231,6 +267,71 @@ void main() {
     }
     expect(runner.runs, isEmpty);
   });
+
+  test('patchBead refuses a patch gc would misread and runs nothing', () {
+    final runner = Runner();
+    final gc = SubprocessGcClient(runner: runner.call);
+    for (final (metadata, add, remove)
+        in <(Map<String, Object?>, Set<String>, Set<String>)>[
+          (const {}, const {}, const {}),
+          ({'': 'v'}, const {}, const {}),
+          ({'k': null}, const {}, const {}),
+          ({'k': double.nan}, const {}, const {}),
+          ({'k': DateTime(2026)}, const {}, const {}),
+          (
+            {
+              'k': {1: 'v'},
+            },
+            const {},
+            const {},
+          ),
+          ({'k': 'x' * (patchMetadataLimit)}, const {}, const {}),
+          (const {}, {''}, const {}),
+          (const {}, {'a,b'}, const {}),
+          (const {}, const {}, {'a"b'}),
+          (const {}, {'a\nb'}, const {}),
+          (const {}, {'same'}, {'same'}),
+        ]) {
+      expect(
+        () => gc.patchBead(
+          'b-1',
+          metadata: metadata,
+          addLabels: add,
+          removeLabels: remove,
+        ),
+        throwsArgumentError,
+        reason: '$metadata +$add -$remove',
+      );
+    }
+    expect(runner.runs, isEmpty);
+  });
+
+  test(
+    'patchBead passes a nested null and a metadata text at its limit',
+    () async {
+      final runner = Runner();
+      final gc = SubprocessGcClient(runner: runner.call);
+      await gc.patchBead(
+        'b-1',
+        metadata: {
+          'k': {'inner': null},
+        },
+      );
+      // {"k":"<pad>"} is 8 bytes of JSON around the pad.
+      await gc.patchBead(
+        'b-1',
+        metadata: {'k': 'x' * (patchMetadataLimit - 8)},
+      );
+      expect(runner.runs, hasLength(2));
+      expect(runner.runs.first.arguments, [
+        'bd',
+        'update',
+        'b-1',
+        '--metadata',
+        '{"k":{"inner":null}}',
+      ]);
+    },
+  );
 
   test(
     'closeBead writes a failure reason on one line of 400 characters',

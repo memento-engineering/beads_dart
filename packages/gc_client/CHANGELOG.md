@@ -1,3 +1,8 @@
+## Unreleased
+
+- `GcClient.patchBead` merges a metadata map (any JSON value but null, an object held as itself) into a bead and adds and removes labels, in one `gc bd update` whose metadata rides inline, since `gc bd` refuses bd's `@file` form. Its metadata text is capped at `patchMetadataLimit` (768 KiB). Breaking for a class that implements `GcClient`: it must add the member. `FakeGcClient` records it as `BeadPatched`.
+- `Bead` carries the `labels` `gc bd show --json` prints.
+
 ## 0.2.0
 
 - `Bead` carries the dependency rows `gc bd show --json` and `gc bd list --json` print, as `BeadDependency` values (id, status, type) in `Bead.dependencies`, transitionally until houston reads beads through BDP.
