@@ -74,12 +74,14 @@ final class SubprocessGcClient implements GcClient {
     Map<String, Object?> metadata = const {},
     Set<String> addLabels = const {},
     Set<String> removeLabels = const {},
+    String? acceptance,
   }) => _call(
     patchArgs(
       id,
       metadata: metadata,
       addLabels: addLabels,
       removeLabels: removeLabels,
+      acceptance: acceptance,
     ),
   );
 

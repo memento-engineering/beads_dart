@@ -25,11 +25,13 @@ abstract interface class GcClient {
 
   /// Patches bead [id] in one `gc bd update`: merges [metadata] into its
   /// metadata one top-level key at a time, keeping every key [metadata] does
-  /// not name and holding an object or a list as that object, adds
+  /// not name and holding an object or a list as that object, sets its
+  /// acceptance criteria to [acceptance] when that is not null, adds
   /// [addLabels] and removes [removeLabels].
   ///
   /// A value may be any JSON value but null. Throws an [ArgumentError],
-  /// before anything is written, when the patch changes nothing, a key is
+  /// before anything is written, when the patch changes nothing,
+  /// [acceptance] is empty, a key is
   /// empty, a value is null or not JSON, the metadata's JSON text is too
   /// large to pass to gc, a label is empty or holds a comma, a double quote
   /// or a line break, or one label is both added and removed.
@@ -38,6 +40,7 @@ abstract interface class GcClient {
     Map<String, Object?> metadata = const {},
     Set<String> addLabels = const {},
     Set<String> removeLabels = const {},
+    String? acceptance,
   });
 
   /// Appends [text] to the notes of bead [id].

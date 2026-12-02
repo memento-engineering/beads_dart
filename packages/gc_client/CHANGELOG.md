@@ -1,3 +1,7 @@
+## Unreleased
+
+- `GcClient.patchBead` takes `acceptance`, the bead's whole acceptance criteria, set in the same `gc bd update` as its metadata and labels; an empty one is refused. `BeadPatched` records it. Breaking for a class that implements `GcClient`: its `patchBead` must take the parameter.
+
 ## 0.3.0
 
 - `GcClient.patchBead` merges a metadata map (any JSON value but null, an object held as itself) into a bead and adds and removes labels, in one `gc bd update` whose metadata rides inline, since `gc bd` refuses bd's `@file` form. Its metadata text is capped at `patchMetadataLimit` (768 KiB). Breaking for a class that implements `GcClient`: it must add the member. `FakeGcClient` records it as `BeadPatched`.
