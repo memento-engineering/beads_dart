@@ -246,6 +246,53 @@ void main() {
       expect(gc.mutations, hasLength(1));
     });
 
+    test(
+      'a create is recorded and answers fx-new-<n>, counting creates',
+      () async {
+        expect(
+          await gc.createBead(
+            title: 'A follow-up',
+            metadata: {
+              'k': {'n': 1},
+            },
+            dependsOn: ['fx-work'],
+          ),
+          'fx-new-1',
+        );
+        await gc.appendNotes('fx-work', 'n');
+        expect(await gc.createBead(title: 'Another'), 'fx-new-2');
+        expect(gc.mutations, [
+          BeadCreated(
+            'fx-new-1',
+            title: 'A follow-up',
+            metadata: {
+              'k': {'n': 1},
+            },
+            dependsOn: ['fx-work'],
+          ),
+          const NotesAppended('fx-work', 'n'),
+          BeadCreated('fx-new-2', title: 'Another'),
+        ]);
+        expect(() => gc.createBead(title: ''), throwsArgumentError);
+        expect(gc.mutations, hasLength(3));
+      },
+    );
+
+    test('a refused create is recorded, then refused', () async {
+      final refusing = FakeGcClient(fixtures, refuseCreates: true);
+      await expectLater(
+        refusing.createBead(title: 'T'),
+        throwsA(
+          isA<GcRefusal>().having(
+            (e) => e.message,
+            'message',
+            'gc bd create exited 1',
+          ),
+        ),
+      );
+      expect(refusing.mutations, [BeadCreated('fx-new-1', title: 'T')]);
+    });
+
     test('patchBead refuses what patchArgs refuses, recording nothing', () {
       for (final patch in <Future<void> Function()>[
         () => gc.patchBead('fx-step'),

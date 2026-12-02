@@ -81,6 +81,31 @@ List<String> patchArgs(
       'is empty, which gc would read as no change',
     );
   }
+  final json = _metadataJson(metadata);
+  _checkLabels([...addLabels, ...removeLabels]);
+  final both = addLabels.intersection(removeLabels);
+  if (both.isNotEmpty) {
+    throw ArgumentError.value(
+      both.join(', '),
+      'labels',
+      'are both added and removed',
+    );
+  }
+  return [
+    'bd',
+    'update',
+    id,
+    if (json != null) ...['--metadata', json],
+    if (acceptance != null) ...['--acceptance', acceptance],
+    for (final label in addLabels) ...['--add-label', label],
+    for (final label in removeLabels) ...['--remove-label', label],
+  ];
+}
+
+/// [metadata] as the JSON text a `--metadata` argument carries; null when it
+/// is empty. An [ArgumentError] when a key is empty, a value is null or not a
+/// JSON value, or the text takes more than [patchMetadataLimit] bytes.
+String? _metadataJson(Map<String, Object?> metadata) {
   for (final MapEntry(:key, :value) in metadata.entries) {
     if (key.isEmpty) {
       throw ArgumentError.value(key, 'metadata', 'is not a metadata key');
@@ -100,8 +125,25 @@ List<String> patchArgs(
       );
     }
   }
-  for (final label in [...addLabels, ...removeLabels]) {
-    if (label.isEmpty || label.contains(RegExp('[,"\r\n]'))) {
+  if (metadata.isEmpty) return null;
+  final json = jsonEncode(metadata);
+  final bytes = utf8.encode(json).length;
+  if (bytes > patchMetadataLimit) {
+    throw ArgumentError.value(
+      '$bytes bytes',
+      'metadata',
+      'takes more than $patchMetadataLimit bytes as JSON',
+    );
+  }
+  return json;
+}
+
+/// An [ArgumentError] when a label of [labels] is empty or holds a comma, a
+/// double quote or a line break: gc reads a label flag as a comma-separated
+/// list.
+void _checkLabels(Iterable<String> labels) {
+  for (final label in labels) {
+    if (label.isEmpty || label.contains(RegExp('[,"\\r\\n]'))) {
       throw ArgumentError.value(
         label,
         'labels',
@@ -109,31 +151,87 @@ List<String> patchArgs(
       );
     }
   }
-  final both = addLabels.intersection(removeLabels);
-  if (both.isNotEmpty) {
-    throw ArgumentError.value(
-      both.join(', '),
-      'labels',
-      'are both added and removed',
-    );
+}
+
+/// `gc bd create --title <title> --type <type> --priority <priority>`, then
+/// `--description <text>` and `--acceptance <text>` when given,
+/// `--metadata <json>` when [metadata] is not empty, `--labels <label>` for
+/// each of [labels], `--external-ref <ref>` when given,
+/// `--deps blocked-by:<id>,...` naming each of [dependsOn] in its order, and
+/// `--json` last.
+///
+/// An [ArgumentError] when [title] or [type] is empty or [title] holds a
+/// line break; [priority] is not 0 to 4; [description], [acceptance] or
+/// [externalRef] is given empty; the metadata or a label breaks a rule of
+/// [patchArgs]; or an id of [dependsOn] is empty or holds a comma.
+List<String> createArgs({
+  required String title,
+  required String type,
+  required int priority,
+  String? description,
+  String? acceptance,
+  Map<String, Object?> metadata = const {},
+  Set<String> labels = const {},
+  String? externalRef,
+  List<String> dependsOn = const [],
+}) {
+  if (title.trim().isEmpty || title.contains(RegExp('[\\r\\n]'))) {
+    throw ArgumentError.value(title, 'title', 'is empty or not one line');
   }
-  final json = metadata.isEmpty ? null : jsonEncode(metadata);
-  if (json != null && utf8.encode(json).length > patchMetadataLimit) {
-    throw ArgumentError.value(
-      '${utf8.encode(json).length} bytes',
-      'metadata',
-      'takes more than $patchMetadataLimit bytes as JSON',
-    );
+  if (type.trim().isEmpty) {
+    throw ArgumentError.value(type, 'type', 'is empty');
+  }
+  if (priority < 0 || priority > 4) {
+    throw ArgumentError.value(priority, 'priority', 'is not 0 to 4');
+  }
+  for (final (name, value) in [
+    ('description', description),
+    ('acceptance', acceptance),
+    ('externalRef', externalRef),
+  ]) {
+    if (value != null && value.isEmpty) {
+      throw ArgumentError.value(value, name, 'is given empty');
+    }
+  }
+  final json = _metadataJson(metadata);
+  _checkLabels(labels);
+  for (final id in dependsOn) {
+    if (id.isEmpty || id.contains(RegExp('[,\\s]'))) {
+      throw ArgumentError.value(id, 'dependsOn', 'is not a bead id');
+    }
   }
   return [
     'bd',
-    'update',
-    id,
-    if (json != null) ...['--metadata', json],
+    'create',
+    '--title',
+    title,
+    '--type',
+    type,
+    '--priority',
+    '$priority',
+    if (description != null) ...['--description', description],
     if (acceptance != null) ...['--acceptance', acceptance],
-    for (final label in addLabels) ...['--add-label', label],
-    for (final label in removeLabels) ...['--remove-label', label],
+    if (json != null) ...['--metadata', json],
+    for (final label in labels) ...['--labels', label],
+    if (externalRef != null) ...['--external-ref', externalRef],
+    if (dependsOn.isNotEmpty) ...[
+      '--deps',
+      [for (final id in dependsOn) 'blocked-by:$id'].join(','),
+    ],
+    '--json',
   ];
+}
+
+/// The id of the bead `gc bd create --json` printed for call [args]: the
+/// `id` of the object, or of the first element of an array; a
+/// [GcTransportException] when there is none.
+String readCreatedId(List<String> args, String stdout) {
+  final json = decodeJson(stdout);
+  final first = json is List<Object?> && json.isNotEmpty ? json.first : json;
+  final id = first is Map<String, Object?> ? first['id'] : null;
+  return id is String && id.isNotEmpty
+      ? id
+      : throw unexpectedOutput(args, stdout);
 }
 
 /// Whether [value] is a JSON value: a string, a boolean, null, a whole or a

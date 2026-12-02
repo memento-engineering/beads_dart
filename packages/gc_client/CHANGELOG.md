@@ -1,3 +1,7 @@
+## Unreleased
+
+- `GcClient.createBead` creates a bead in one `gc bd create` and answers its id: title, type, priority, description, acceptance, metadata (objects held as objects, sent inline), labels, external ref and a `blocks` dependency on each bead it names, so a follow-up waits on the work it came from. `FakeGcClient` records it as `BeadCreated` and answers `fx-new-<n>`; `refuseCreates` refuses it. Breaking for a class that implements `GcClient`: it must add the member.
+
 ## 0.4.0
 
 - `GcClient.patchBead` takes `acceptance`, the bead's whole acceptance criteria, set in the same `gc bd update` as its metadata and labels; an empty one is refused. `BeadPatched` records it. Breaking for a class that implements `GcClient`: its `patchBead` must take the parameter.
