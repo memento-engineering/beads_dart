@@ -1,0 +1,172 @@
+{
+  "issues": [
+    {
+      "closed_at": "2026-12-07T08:58:34Z",
+      "comment_count": 0,
+      "created_at": "2026-12-07T08:58:27Z",
+      "created_by": "gc",
+      "dependencies": [
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-u0w",
+          "issue_id": "si-51l",
+          "metadata": "{}",
+          "type": "tracks"
+        }
+      ],
+      "dependency_count": 0,
+      "dependent_count": 1,
+      "id": "si-51l",
+      "issue_type": "task",
+      "labels": [],
+      "metadata": {
+        "gc.native_step_dependencies.v1": "[]",
+        "gc.root_bead_id": "si-u0w",
+        "gc.root_store_ref": "city:single",
+        "gc.routed_to": "",
+        "gc.step_defined_emitted": "2026-12-07T08:58:27Z",
+        "gc.step_id": "probe-graph.step-a",
+        "gc.step_ref": "probe-graph.step-a"
+      },
+      "owner": "gc",
+      "priority": 2,
+      "status": "closed",
+      "title": "Step A",
+      "updated_at": "2026-12-07T08:58:34Z"
+    },
+    {
+      "comment_count": 0,
+      "created_at": "2026-12-07T08:58:27Z",
+      "created_by": "gc",
+      "dependencies": [
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-51l",
+          "issue_id": "si-8lg",
+          "metadata": "{}",
+          "type": "blocks"
+        },
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-u0w",
+          "issue_id": "si-8lg",
+          "metadata": "{}",
+          "type": "tracks"
+        }
+      ],
+      "dependency_count": 1,
+      "dependent_count": 1,
+      "id": "si-8lg",
+      "issue_type": "task",
+      "labels": [],
+      "metadata": {
+        "gc.native_step_dependencies.v1": "[\"probe-graph.step-a\"]",
+        "gc.root_bead_id": "si-u0w",
+        "gc.root_store_ref": "city:single",
+        "gc.routed_to": "",
+        "gc.step_defined_emitted": "2026-12-07T08:58:28Z",
+        "gc.step_id": "probe-graph.step-b",
+        "gc.step_ref": "probe-graph.step-b"
+      },
+      "owner": "gc",
+      "priority": 2,
+      "started_at": "2026-12-07T08:58:34Z",
+      "status": "in_progress",
+      "title": "Step B",
+      "updated_at": "2026-12-07T08:58:34Z"
+    },
+    {
+      "comment_count": 0,
+      "created_at": "2026-12-07T08:58:27Z",
+      "created_by": "gc",
+      "dependencies": [
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-u0w",
+          "issue_id": "si-uiu",
+          "metadata": "{}",
+          "type": "tracks"
+        },
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-zu8",
+          "issue_id": "si-uiu",
+          "metadata": "{}",
+          "type": "blocks"
+        }
+      ],
+      "dependency_count": 1,
+      "dependent_count": 0,
+      "id": "si-uiu",
+      "issue_type": "task",
+      "labels": [],
+      "metadata": {
+        "gc.kind": "workflow-finalize",
+        "gc.native_step_dependencies.v1": "[\"probe-graph.step-c\"]",
+        "gc.root_bead_id": "si-u0w",
+        "gc.root_store_ref": "city:single",
+        "gc.routed_to": "core.control-dispatcher",
+        "gc.step_defined_emitted": "2026-12-07T08:58:28Z",
+        "gc.step_id": "probe-graph.workflow-finalize",
+        "gc.step_ref": "probe-graph.workflow-finalize"
+      },
+      "owner": "gc",
+      "priority": 2,
+      "status": "open",
+      "title": "Finalize workflow",
+      "updated_at": "2026-12-07T08:58:28Z"
+    },
+    {
+      "comment_count": 0,
+      "created_at": "2026-12-07T08:58:27Z",
+      "created_by": "gc",
+      "dependencies": [
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-8lg",
+          "issue_id": "si-zu8",
+          "metadata": "{}",
+          "type": "blocks"
+        },
+        {
+          "created_at": "2026-12-07T08:58:27Z",
+          "created_by": "gc",
+          "depends_on_id": "si-u0w",
+          "issue_id": "si-zu8",
+          "metadata": "{}",
+          "type": "tracks"
+        }
+      ],
+      "dependency_count": 1,
+      "dependent_count": 1,
+      "id": "si-zu8",
+      "issue_type": "task",
+      "labels": [],
+      "metadata": {
+        "gc.native_step_dependencies.v1": "[\"probe-graph.step-b\"]",
+        "gc.root_bead_id": "si-u0w",
+        "gc.root_store_ref": "city:single",
+        "gc.routed_to": "",
+        "gc.step_defined_emitted": "2026-12-07T08:58:28Z",
+        "gc.step_id": "probe-graph.step-c",
+        "gc.step_ref": "probe-graph.step-c"
+      },
+      "owner": "gc",
+      "priority": 2,
+      "status": "open",
+      "title": "Step C",
+      "updated_at": "2026-12-07T08:58:28Z"
+    }
+  ],
+  "meta": {
+    "count": 4,
+    "skip_labels": true
+  },
+  "schema_version": 1
+}
