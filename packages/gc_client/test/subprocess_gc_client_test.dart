@@ -807,6 +807,10 @@ void main() {
           '[{"id":"r-1","status":"open"},{"id":"s-3","status":"open"}]',
           '',
         ),
+        // A late step only gc ready --status in_progress reads, and one only
+        // gc ready --status blocked reads: neither is a dependents row.
+        2: (0, '[{"id":"s-5","status":"in_progress"}]', ''),
+        3: (0, '[{"id":"s-6","status":"blocked"}]', ''),
         4: (
           0,
           '[{"id":"s-1","status":"closed","dependencies":[{"issue_id":"s-1",'
@@ -819,10 +823,15 @@ void main() {
       final beads = await SubprocessGcClient(
         runner: runner.call,
       ).listByRoot('r-1');
-      expect([for (final b in beads) b.id], ['s-1', 's-2', 's-3', 's-4']);
+      expect(
+        [for (final b in beads) b.id],
+        ['s-1', 's-2', 's-3', 's-5', 's-6', 's-4'],
+      );
       expect(beads[0].closedAt, '2026-12-07T23:52:12Z');
       expect(beads[0].dependencies, isEmpty);
       expect(beads[1].status, 'deferred');
+      expect(beads[3].status, 'in_progress');
+      expect(beads[4].status, 'blocked');
     });
 
     test('a bead that tracks the root without naming it in gc.root_bead_id, '
