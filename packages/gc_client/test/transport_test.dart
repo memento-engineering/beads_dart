@@ -141,19 +141,10 @@ void main() {
     final gc = transport();
     expect((await gc.convoyStatus('fx-convoy')).soleChild, 'fx-work');
     expect(
-      [for (final b in await gc.listByRoot('fx-root')) b.id],
-      ['fx-step', 'fx-root'],
-    );
-    expect(
       [for (final b in await gc.searchBeads('fx-query', limit: 5)) b.id],
       ['fx-work', 'fx-prior'],
     );
-    expect(logged(), [
-      'convoy status fx-convoy',
-      'bd list --all --metadata-field gc.root_bead_id=fx-root --limit 0 '
-          '--brief --skip-labels --flat --json',
-      'bd search fx-query',
-    ]);
+    expect(logged(), ['convoy status fx-convoy', 'bd search fx-query']);
   });
 
   test('a .fail fixture fails the read, read as gc reads it', () {
@@ -168,16 +159,115 @@ void main() {
         ),
       ),
     );
-    expect(
-      transport().listByRoot('fx-refused'),
-      throwsA(
-        isA<GcRefusal>().having(
-          (e) => e.message,
-          'message',
-          'gc bd list exited 1: Error: invalid --metadata-field filter',
-        ),
-      ),
+  });
+
+  group('listByRoot, through the bash fake, on runs gc 1.5.1 printed', () {
+    /// The fixtures captured from four runs (runs/README.md).
+    final runs = '$fixtures/runs';
+
+    /// What the bash fake logs for the five reads of run [root], in order.
+    List<String> reads(String root) => [
+      'bd dep list $root --direction=up --json',
+      for (final status in ['open', 'in_progress', 'blocked', 'closed'])
+        'ready --status $status --include-ephemeral '
+            '--metadata-field gc.root_bead_id=$root --json',
+    ];
+
+    /// The beads listByRoot lists for [root], by id.
+    Future<Map<String, Bead>> list(String root) async => {
+      for (final bead in await transport({
+        'GC_FIXTURES': runs,
+      }).listByRoot(root))
+        bead.id: bead,
+    };
+
+    test(
+      'a single-store run: the dependents read lists the deferred step and '
+      'the blocked finalize bead gc ready --status blocked left out',
+      () async {
+        final beads = await list('si-rvf');
+        expect(logged(), reads('si-rvf'));
+        expect(beads.keys, ['si-4wx', 'si-cif', 'si-cwx', 'si-ky1', 'si-zop']);
+        expect(beads['si-cif']!.status, 'deferred');
+        expect(beads['si-zop']!.status, 'blocked');
+        // Read by both, si-ky1 is its dependents row: it has the closed_at
+        // only that row prints, and not the dependency rows only gc ready's
+        // prints. Timestamps in UTC with Z are kept as gc printed them.
+        expect(beads['si-ky1']!.closedAt, '2026-12-08T00:20:26Z');
+        expect(beads['si-ky1']!.dependencies, isEmpty);
+        expect(beads['si-4wx']!.startedAt, '2026-12-08T00:20:27Z');
+        expect(beads['si-ky1']!.metadata['gc.root_bead_id'], 'si-rvf');
+      },
     );
+
+    test('a run migrated into the split: every step, with no started_at, '
+        'closed_at, labels or dependency rows', () async {
+      final beads = await list('ci-740');
+      expect(logged(), reads('ci-740'));
+      expect(beads.keys, ['ci-4oa', 'ci-7c2', 'ci-uzi', 'ci-vrv', 'ci-xjq']);
+      for (final bead in beads.values) {
+        expect(bead.startedAt, isNull);
+        expect(bead.closedAt, isNull);
+        expect(bead.labels, isEmpty);
+        expect(bead.dependencies, isEmpty);
+        expect(bead.notes, isEmpty);
+      }
+      expect(beads['ci-uzi']!.status, 'closed');
+    });
+
+    test('a run minted after the split: every step, the deferred one '
+        'included, its timestamps at a local offset read', () async {
+      final beads = await list('gcg-1025');
+      expect(logged(), reads('gcg-1025'));
+      expect(beads.keys, [
+        'gcg-1026',
+        'gcg-1027',
+        'gcg-1028',
+        'gcg-1029',
+        'gcg-1030',
+      ]);
+      expect(beads['gcg-1029']!.status, 'deferred');
+      expect(beads['gcg-1029']!.metadata['gc.step_ref'], 'probe-graph.step-d');
+    });
+
+    test('a run with a second loop iteration: its beads, which track the '
+        "iteration's scope and not the root, come from gc ready", () async {
+      final beads = await list('houston-3wlo1');
+      expect(logged(), reads('houston-3wlo1'));
+      expect(beads.keys, ['houston-1okmf', 'houston-j3xuz', 'houston-l1pc8']);
+      expect(
+        beads['houston-j3xuz']!.metadata['gc.step_ref'],
+        'code.spec-check.iteration.2.coherence',
+      );
+      expect(
+        beads['houston-j3xuz']!.dependencies,
+        contains(const BeadDependency(id: 'houston-l1pc8', type: 'tracks')),
+      );
+      // houston-1okmf, which gc ready read too, is its dependents row.
+      expect(beads['houston-1okmf']!.closedAt, '2026-10-27T04:46:16Z');
+      expect(beads['houston-1okmf']!.dependencies, isEmpty);
+    });
+
+    test('a read the bash fake fails fails the list, and no read after it '
+        'runs', () async {
+      final dir = Directory('${tmp.path}/failing')..createSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/ready-r-1-blocked.fail').writeAsStringSync(
+        'dial tcp 127.0.0.1:3307: connect: connection refused\n',
+      );
+      await expectLater(
+        transport({'GC_FIXTURES': dir.path}).listByRoot('r-1'),
+        throwsA(
+          isA<GcTransportException>().having(
+            (e) => e.message,
+            'message',
+            'gc ready exited 1: '
+                'dial tcp 127.0.0.1:3307: connect: connection refused',
+          ),
+        ),
+      );
+      expect(logged(), reads('r-1').take(4));
+    });
   });
 
   test('sling hands gc its arguments and answers its exit status, as the '
@@ -227,33 +317,28 @@ void main() {
     );
   });
 
-  test(
-    'the in-process fake answers every read as the bash fake does',
-    () async {
-      final gc = transport();
-      final fake = FakeGcClient(fixtures);
-      for (final read in <Future<Object?> Function(GcClient)>[
-        (c) => c.showBead('fx-step'),
-        (c) => c.showBead('fx-work'),
-        (c) => c.showBead('fx-root'),
-        (c) => c.showBead('fx-missing'),
-        (c) => c.convoyStatus('fx-convoy'),
-        (c) => c.convoyStatus('fx-pair'),
-        (c) => c.convoyStatus('fx-none'),
-        (c) => c.listByRoot('fx-root'),
-        (c) => c.listByRoot('fx-nobody'),
-        (c) => c.listByRoot('fx-refused'),
-        (c) => c.searchBeads('fx-query', limit: 5),
-        (c) => c.searchBeads('fx-nothing', limit: 5),
-        (c) => c.searchBeads('fx-down', limit: 5),
-      ]) {
-        expect(
-          await describe(() => read(fake)),
-          await describe(() => read(gc)),
-        );
-      }
-    },
-  );
+  test('the in-process fake answers every read but listByRoot as the bash '
+      'fake does', () async {
+    // listByRoot is left out: the transport makes five reads, which the
+    // bash fake serves from runs/, while FakeGcClient keeps serving
+    // list-<root>.json as it did when the transport made one.
+    final gc = transport();
+    final fake = FakeGcClient(fixtures);
+    for (final read in <Future<Object?> Function(GcClient)>[
+      (c) => c.showBead('fx-step'),
+      (c) => c.showBead('fx-work'),
+      (c) => c.showBead('fx-root'),
+      (c) => c.showBead('fx-missing'),
+      (c) => c.convoyStatus('fx-convoy'),
+      (c) => c.convoyStatus('fx-pair'),
+      (c) => c.convoyStatus('fx-none'),
+      (c) => c.searchBeads('fx-query', limit: 5),
+      (c) => c.searchBeads('fx-nothing', limit: 5),
+      (c) => c.searchBeads('fx-down', limit: 5),
+    ]) {
+      expect(await describe(() => read(fake)), await describe(() => read(gc)));
+    }
+  });
 }
 
 /// What [call] answers, or how it fails, as one line.

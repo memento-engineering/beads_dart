@@ -1,0 +1,119 @@
+[
+  {
+    "id": "si-4wx",
+    "title": "Step B",
+    "status": "in_progress",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:27Z",
+    "started_at": "2026-12-08T00:20:27Z",
+    "metadata": {
+      "gc.native_step_dependencies.v1": "[\"probe-graph.step-a\"]",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-08T00:20:16Z",
+      "gc.step_id": "probe-graph.step-b",
+      "gc.step_ref": "probe-graph.step-b",
+      "houston.op": "b"
+    },
+    "dependency_type": "tracks"
+  },
+  {
+    "id": "si-cif",
+    "title": "Step D",
+    "status": "deferred",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:28Z",
+    "metadata": {
+      "gc.native_step_dependencies.v1": "[\"probe-graph.step-a\"]",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-08T00:20:16Z",
+      "gc.step_id": "probe-graph.step-d",
+      "gc.step_ref": "probe-graph.step-d",
+      "houston.op": "d"
+    },
+    "dependency_type": "tracks"
+  },
+  {
+    "id": "si-cwx",
+    "title": "Step C",
+    "status": "open",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:17Z",
+    "metadata": {
+      "gc.native_step_dependencies.v1": "[\"probe-graph.step-b\"]",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-08T00:20:16Z",
+      "gc.step_id": "probe-graph.step-c",
+      "gc.step_ref": "probe-graph.step-c",
+      "houston.op": "c"
+    },
+    "dependency_type": "tracks"
+  },
+  {
+    "id": "si-ky1",
+    "title": "Step A",
+    "status": "closed",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:26Z",
+    "closed_at": "2026-12-08T00:20:26Z",
+    "metadata": {
+      "gc.native_step_dependencies.v1": "[]",
+      "gc.outcome": "pass",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-08T00:20:17Z",
+      "gc.step_id": "probe-graph.step-a",
+      "gc.step_ref": "probe-graph.step-a",
+      "houston.op": "a"
+    },
+    "dependency_type": "tracks"
+  },
+  {
+    "id": "si-zop",
+    "title": "Finalize workflow",
+    "status": "blocked",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:28Z",
+    "metadata": {
+      "gc.kind": "workflow-finalize",
+      "gc.native_step_dependencies.v1": "[\"probe-graph.step-c\",\"probe-graph.step-d\"]",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "core.control-dispatcher",
+      "gc.step_defined_emitted": "2026-12-08T00:20:17Z",
+      "gc.step_id": "probe-graph.workflow-finalize",
+      "gc.step_ref": "probe-graph.workflow-finalize"
+    },
+    "dependency_type": "tracks"
+  }
+]

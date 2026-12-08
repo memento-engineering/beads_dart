@@ -20,8 +20,10 @@ final class Bead {
   });
 
   /// Reads one bead object as `gc bd show --json` (inside its array),
-  /// `gc bd list --json` and `gc bd search --json` print it; null when [json]
-  /// is not an object with a non-empty string `id`.
+  /// `gc bd list --json`, `gc bd search --json`, `gc bd dep list --json` and
+  /// `gc ready --json` print it; null when [json] is not an object with a
+  /// non-empty string `id`. Timestamps are kept as gc prints them, in UTC
+  /// with `Z` or at a local offset with fractional seconds.
   ///
   /// It reads each row of `dependencies` as [BeadDependency.fromJson] does
   /// and keeps the rows it accepts, in gc's order. A `dependencies` value
@@ -97,8 +99,8 @@ final class Bead {
   final Map<String, String> metadata;
 
   /// The labels (`labels`), in the order gc prints them; empty when gc
-  /// prints none. `gc bd show` prints them; `GcClient.listByRoot` asks gc to
-  /// skip them, so a bead it lists has none.
+  /// prints none. `gc bd show` prints them; neither read of
+  /// `GcClient.listByRoot` does, so a bead it lists has none.
   final List<String> labels;
 
   /// The beads this bead depends on (`dependencies`), in the order gc prints
@@ -110,10 +112,10 @@ final class Bead {
   final List<BeadDependency> dependencies;
 }
 
-/// One row of a bead's `dependencies` as `gc bd show --json` or
-/// `gc bd list --json` prints it: the bead depended on, its status and the
-/// dependency's type. Carried transitionally, until houston reads beads
-/// through BDP.
+/// One row of a bead's `dependencies` as `gc bd show --json`,
+/// `gc bd list --json` or `gc ready --json` prints it: the bead depended on,
+/// its status and the dependency's type. Carried transitionally, until
+/// houston reads beads through BDP.
 final class BeadDependency {
   /// Creates the dependency on [id]; a field the store does not show is
   /// empty.
@@ -124,8 +126,9 @@ final class BeadDependency {
   ///
   /// `gc bd show` prints the whole depended-on bead plus `dependency_type`:
   /// [id] is its `id`, [status] its `status` and [type] its
-  /// `dependency_type`. `gc bd list` prints an edge row with no status:
-  /// [id] is its `depends_on_id`, [type] its `type` and [status] is empty.
+  /// `dependency_type`. `gc bd list` and `gc ready` print an edge row with
+  /// no status: [id] is its `depends_on_id`, [type] its `type` and [status]
+  /// is empty.
   /// A row carrying both `id` and `depends_on_id` is read as the show shape,
   /// since only show rows carry `id`.
   static BeadDependency? fromJson(Object? json) {
