@@ -792,10 +792,14 @@ void main() {
         0: (
           0,
           '[{"id":"s-1","status":"closed","closed_at":"2026-12-07T23:52:12Z",'
-              '"dependency_type":"tracks"},'
-              '{"id":"s-2","status":"deferred","dependency_type":"tracks"},'
-              '{"id":"w-1","status":"open","dependency_type":"blocks"},'
-              '{"id":"r-1","status":"open","dependency_type":"tracks"}]',
+              '"dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"s-2","status":"deferred","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"w-1","status":"open","dependency_type":"blocks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"r-1","status":"open","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}}]',
           '',
         ),
         1: (
@@ -819,6 +823,27 @@ void main() {
       expect(beads[0].closedAt, '2026-12-07T23:52:12Z');
       expect(beads[0].dependencies, isEmpty);
       expect(beads[1].status, 'deferred');
+    });
+
+    test('a bead that tracks the root without naming it in gc.root_bead_id, '
+        'such as a convoy, is no step of the run', () async {
+      final runner = Scripted({
+        0: (
+          0,
+          '[{"id":"c-1","status":"open","issue_type":"convoy",'
+              '"dependency_type":"tracks"},'
+              '{"id":"c-2","status":"open","issue_type":"convoy",'
+              '"dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-2"}},'
+              '{"id":"s-1","status":"open","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}}]',
+          '',
+        ),
+      });
+      final beads = await SubprocessGcClient(
+        runner: runner.call,
+      ).listByRoot('r-1');
+      expect([for (final b in beads) b.id], ['s-1']);
     });
 
     test('a run whose five answers are all empty arrays or null lists as '

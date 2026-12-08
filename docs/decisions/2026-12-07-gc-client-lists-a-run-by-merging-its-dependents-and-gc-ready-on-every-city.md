@@ -76,16 +76,21 @@ named otherwise:
 ## Decision Outcome
 
 **`listByRoot` merges two federated reads, in one path for every city.** Ruled by Nico Spencer on
-2026-12-07: it never branches on the city's storage layout, and "unsplit city" is not a topology
-gc_client models.
+2026-12-07: it never branches on the city's storage layout.
 
 It runs five reads, one after another: `gc bd dep list <root> --direction=up --json`, keeping the
-rows whose `dependency_type` is `tracks`, then `gc ready --status <s> --include-ephemeral
+rows whose `dependency_type` is `tracks` and whose `gc.root_bead_id` is the root (a convoy that
+holds the root tracks it too, and is no step), then `gc ready --status <s> --include-ephemeral
 --metadata-field gc.root_bead_id=<root> --json` for open, in_progress, blocked and closed. The
 result is their union by id, with the root left out; a bead both read is its dependents row.
 `gc bd list` is no longer run.
 
-The one bead neither read reaches is a deferred bead inside a loop's second or later iteration.
+A bead inside a loop's second or later iteration tracks its iteration's scope, so only `gc ready`
+reaches it, and the list can miss it three ways: a deferred one always, since `gc ready` cannot
+select deferred; a blocked one on a city that keeps run beads in one store, where gc 1.5.1's
+`gc ready --status blocked` listed nothing on the single-store probe; and one that moves back
+between two of the reads, as a release to open or a reopen does, since each read is its own
+moment. A bead that tracks the root is in the dependents read whatever its status.
 
 No read may answer silently empty. Each must exit 0 and print JSON null, an array, or an object
 whose `issues` is an array; anything else, empty output and text that is not JSON included,
@@ -104,7 +109,9 @@ contract.
 * Good, because a run on a split city lists its beads, and a read gc could not answer fails the
   call instead of listing an empty run.
 * Good, because one path serves every city, so a city split later needs no change in a caller.
-* Bad, because a deferred bead in a loop's second or later iteration is not listed.
+* Bad, because a bead in a loop's second or later iteration is not listed when it is deferred,
+  when it is blocked on a city that keeps run beads in one store, or when it moves back between
+  two reads.
 * Bad, because one list costs five gc processes where it cost one.
 * Bad, because a listed bead lost `started_at`, `closed_at` and its dependency rows on a split
   city, where gc no longer prints them on these reads.

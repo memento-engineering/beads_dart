@@ -518,10 +518,13 @@ List<Map<String, Object?>> readRunRows(List<String> args, String stdout) {
 }
 
 /// The beads of run [rootId] from the rows of its reads: the rows of
-/// `gc bd dep list` ([dependents]) whose `dependency_type` is `tracks`, then
-/// the rows of each `gc ready` read ([ready], in [readyStatuses] order), the
-/// union by id without the root itself. A bead read twice keeps its first
-/// row, so a bead both reads return is its dependents row.
+/// `gc bd dep list` ([dependents]) whose `dependency_type` is `tracks` and
+/// whose `gc.root_bead_id` is [rootId], then the rows of each `gc ready` read
+/// ([ready], in [readyStatuses] order), the union by id without the root
+/// itself. A bead that tracks the root without naming it as its run's root,
+/// such as a convoy holding the root, is no step of the run. A bead read
+/// twice keeps its first row, so a bead both reads return is its dependents
+/// row.
 List<Bead> runBeads(
   String rootId,
   List<Map<String, Object?>> dependents,
@@ -530,7 +533,11 @@ List<Bead> runBeads(
   final beads = <String, Bead>{};
   for (final row in [
     for (final row in dependents)
-      if (row['dependency_type'] == 'tracks') row,
+      if (row case {
+        'dependency_type': 'tracks',
+        'metadata': {'gc.root_bead_id': final String root},
+      } when root == rootId)
+        row,
     for (final rows in ready) ...rows,
   ]) {
     final bead = Bead.fromJson(row)!;

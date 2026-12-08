@@ -91,9 +91,14 @@ abstract interface class GcClient {
   /// steps of one workflow, without the root itself, read the same way
   /// whether the city keeps its run beads in one store or in two.
   ///
-  /// One bead can be missed: a deferred bead in a loop's second or later
-  /// iteration, which tracks its iteration's scope bead rather than the
-  /// root. A bead carries what its read printed: no labels, no dependency
+  /// A bead in a loop's second or later iteration tracks its iteration's
+  /// scope bead rather than the root, so only `gc ready` reaches it, and
+  /// such a bead can be missed: a deferred one always, since `gc ready`
+  /// cannot select deferred, and a blocked one on a city that keeps run
+  /// beads in one store, where gc 1.5.1's `gc ready --status blocked` lists
+  /// none. The reads run one after another, so such a bead that moves back
+  /// between two of them, as a [release] to open or a reopen does, can be in
+  /// none of them. A bead carries what its read printed: no labels, no dependency
   /// rows when it tracks the root, and, on a city that keeps run beads in a
   /// second store, no dependency rows, notes, `started_at` or `closed_at` at
   /// all.
