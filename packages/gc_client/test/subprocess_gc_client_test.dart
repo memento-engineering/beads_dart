@@ -40,6 +40,32 @@ final class Runner {
   }
 }
 
+/// A [GcRunner] that answers its run number `n` (from 0) with the exit
+/// code, stdout and stderr [answers] holds for `n`, and every other run with
+/// exit 0 and `[]`, recording each run in [runs].
+final class Scripted {
+  Scripted([this.answers = const {}]);
+
+  final Map<int, (int, String, String)> answers;
+  final runs = <Run>[];
+
+  Future<ProcessResult> call(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) async {
+    final (exitCode, stdout, stderr) = answers[runs.length] ?? (0, '[]', '');
+    runs.add((
+      executable: executable,
+      arguments: arguments,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    ));
+    return ProcessResult(1, exitCode, stdout, stderr);
+  }
+}
+
 const drained =
     '{"schema_version":"1","ok":true,"command":"hook","action":"drain",'
     '"reason":"no_work"}';
@@ -274,24 +300,6 @@ void main() {
             ['hook', '--claim', '--drain-ack', '--json'],
           ),
           (
-            'listByRoot',
-            (gc) => gc.listByRoot('r-1'),
-            '{"issues":[]}',
-            [
-              'bd',
-              'list',
-              '--all',
-              '--metadata-field',
-              'gc.root_bead_id=r-1',
-              '--limit',
-              '0',
-              '--brief',
-              '--skip-labels',
-              '--flat',
-              '--json',
-            ],
-          ),
-          (
             'searchBeads',
             (gc) => gc.searchBeads('needle', limit: 5),
             '[]',
@@ -522,20 +530,7 @@ void main() {
       }
     });
 
-    test('the beads of a list and of a search', () async {
-      final list = Runner(
-        stdout:
-            '{"issues":[{"id":"s-1","status":"closed",'
-            '"started_at":"2026-10-25T10:00:00Z",'
-            '"closed_at":"2026-10-25T10:05:00Z"},{"id":"s-2"}]}',
-      );
-      final beads = await SubprocessGcClient(
-        runner: list.call,
-      ).listByRoot('r-1');
-      expect([for (final b in beads) b.id], ['s-1', 's-2']);
-      expect(beads.first.startedAt, '2026-10-25T10:00:00Z');
-      expect(beads.first.closedAt, '2026-10-25T10:05:00Z');
-      expect(beads.last.startedAt, isNull);
+    test('the beads of a search', () async {
       final search = Runner(stdout: '[{"id":"h-1"},{"id":"h-2"}]');
       final hits = await SubprocessGcClient(
         runner: search.call,
@@ -761,6 +756,208 @@ void main() {
         ),
       );
     });
+  });
+
+  group('listByRoot', () {
+    /// The five reads of run r-1, in the order listByRoot makes them.
+    final reads = [
+      ['bd', 'dep', 'list', 'r-1', '--direction=up', '--json'],
+      for (final status in ['open', 'in_progress', 'blocked', 'closed'])
+        [
+          'ready',
+          '--status',
+          status,
+          '--include-ephemeral',
+          '--metadata-field',
+          'gc.root_bead_id=r-1',
+          '--json',
+        ],
+    ];
+
+    /// How a message names read [index] of [reads].
+    String words(int index) => index == 0 ? 'gc bd dep list r-1' : 'gc ready';
+
+    test('runs one gc bd dep list, then gc ready for each status', () async {
+      final runner = Scripted();
+      await SubprocessGcClient(runner: runner.call).listByRoot('r-1');
+      expect([for (final run in runner.runs) run.arguments], reads);
+      expect([
+        for (final run in runner.runs) run.executable,
+      ], everyElement('gc'));
+    });
+
+    test('lists every bead that tracks the root, then every bead gc ready '
+        'reads, each once and without the root', () async {
+      final runner = Scripted({
+        0: (
+          0,
+          '[{"id":"s-1","status":"closed","closed_at":"2026-12-07T23:52:12Z",'
+              '"dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"s-2","status":"deferred","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"w-1","status":"open","dependency_type":"blocks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}},'
+              '{"id":"r-1","status":"open","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}}]',
+          '',
+        ),
+        1: (
+          0,
+          '[{"id":"r-1","status":"open"},{"id":"s-3","status":"open"}]',
+          '',
+        ),
+        // A late step only gc ready --status in_progress reads, and one only
+        // gc ready --status blocked reads: neither is a dependents row.
+        2: (0, '[{"id":"s-5","status":"in_progress"}]', ''),
+        3: (0, '[{"id":"s-6","status":"blocked"}]', ''),
+        4: (
+          0,
+          '[{"id":"s-1","status":"closed","dependencies":[{"issue_id":"s-1",'
+              '"depends_on_id":"r-1","type":"tracks"}]},'
+              '{"id":"s-4","status":"closed",'
+              '"updated_at":"2026-12-07T17:55:27.426582-06:00"}]',
+          '',
+        ),
+      });
+      final beads = await SubprocessGcClient(
+        runner: runner.call,
+      ).listByRoot('r-1');
+      expect(
+        [for (final b in beads) b.id],
+        ['s-1', 's-2', 's-3', 's-5', 's-6', 's-4'],
+      );
+      expect(beads[0].closedAt, '2026-12-07T23:52:12Z');
+      expect(beads[0].dependencies, isEmpty);
+      expect(beads[1].status, 'deferred');
+      expect(beads[3].status, 'in_progress');
+      expect(beads[4].status, 'blocked');
+    });
+
+    test('a bead that tracks the root without naming it in gc.root_bead_id, '
+        'such as a convoy, is no step of the run', () async {
+      final runner = Scripted({
+        0: (
+          0,
+          '[{"id":"c-1","status":"open","issue_type":"convoy",'
+              '"dependency_type":"tracks"},'
+              '{"id":"c-2","status":"open","issue_type":"convoy",'
+              '"dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-2"}},'
+              '{"id":"s-1","status":"open","dependency_type":"tracks",'
+              '"metadata":{"gc.root_bead_id":"r-1"}}]',
+          '',
+        ),
+      });
+      final beads = await SubprocessGcClient(
+        runner: runner.call,
+      ).listByRoot('r-1');
+      expect([for (final b in beads) b.id], ['s-1']);
+    });
+
+    test('a run whose five answers are all empty arrays or null lists as '
+        'empty', () async {
+      for (final answers in [
+        <int, (int, String, String)>{},
+        {for (var i = 0; i < 5; i++) i: (0, 'null', '')},
+        {0: (0, 'null\n', ''), 2: (0, '{"issues":[]}', ''), 4: (0, '[]', '')},
+      ]) {
+        final runner = Scripted(answers);
+        expect(
+          await SubprocessGcClient(runner: runner.call).listByRoot('r-1'),
+          isEmpty,
+        );
+        expect(runner.runs, hasLength(5));
+      }
+    });
+
+    const envelope =
+        '{"schema_version":"1","ok":false,"error":{"code":"command_failed",'
+        '"message":"command failed; see stderr for diagnostics",'
+        '"exit_code":1}}';
+    // What gc 1.5.1 printed on stderr when it refused a gc bd dep list and a
+    // gc ready (captured on a split city, 2026-12-07).
+    const refusals = [
+      'gc bd: gcg-1028 is owned by the infra class binding, and `gc bd dep '
+          'list` with more than one id is not served in process; refusing '
+          'rather than running it against the work store, which does not hold '
+          'the authoritative copy — read each id on its own: '
+          '`gc bd dep list <id>`\n',
+      'gc ready: unknown --status "deferred" (want one of open, in_progress, '
+          'blocked, closed)\n',
+    ];
+    for (final (failure, answer, matcher)
+        in <
+          (String, (int, String, String) Function(int), Matcher Function(int))
+        >[
+          (
+            'a non-zero exit',
+            (_) => (4, '', 'gc bd: managed Dolt unreachable; bd fell back\n'),
+            (i) => transport('${words(i)} exited 4', 4),
+          ),
+          (
+            'a refusal',
+            (i) => (1, envelope, refusals[i == 0 ? 0 : 1]),
+            (i) => isA<GcRefusal>()
+                .having((e) => e.message, 'message', '${words(i)} exited 1')
+                .having((e) => e.stderr, 'stderr', refusals[i == 0 ? 0 : 1]),
+          ),
+          (
+            'refusal text on stdout, exiting 0',
+            (_) => (0, envelope, ''),
+            (i) => transport(
+              '${words(i)} printed unexpected output: $envelope',
+              0,
+            ),
+          ),
+          (
+            'empty stdout',
+            (_) => (0, '', ''),
+            (i) =>
+                transport('${words(i)} printed unexpected output: (empty)', 0),
+          ),
+          (
+            'text that is not JSON',
+            (_) => (0, 'no issues found\n', ''),
+            (i) => transport(
+              '${words(i)} printed unexpected output: no issues found',
+              0,
+            ),
+          ),
+          (
+            '{}',
+            (_) => (0, '{}', ''),
+            (i) => transport('${words(i)} printed unexpected output: {}', 0),
+          ),
+          (
+            '{"issues":null}',
+            (_) => (0, '{"issues":null}', ''),
+            (i) => transport(
+              '${words(i)} printed unexpected output: {"issues":null}',
+              0,
+            ),
+          ),
+          (
+            'a row that is no bead',
+            (_) => (0, '[{"title":"no id"}]', ''),
+            (i) => transport(
+              '${words(i)} printed unexpected output: [{"title":"no id"}]',
+              0,
+            ),
+          ),
+        ]) {
+      for (var i = 0; i < 5; i++) {
+        test('$failure from read ${i + 1} of 5 fails the list, and no read '
+            'after it runs', () async {
+          final runner = Scripted({i: answer(i)});
+          await expectLater(
+            SubprocessGcClient(runner: runner.call).listByRoot('r-1'),
+            throwsA(matcher(i)),
+          );
+          expect(runner.runs, hasLength(i + 1));
+        });
+      }
+    }
   });
 }
 

@@ -88,7 +88,23 @@ abstract interface class GcClient {
   Future<HookClaim> claimHook({bool drainAck = false});
 
   /// Every bead, open or closed, whose `gc.root_bead_id` is [rootId]: the
-  /// steps of one workflow.
+  /// steps of one workflow, without the root itself, read the same way
+  /// whether the city keeps its run beads in one store or in two.
+  ///
+  /// A bead in a loop's second or later iteration tracks its iteration's
+  /// scope bead rather than the root, so only `gc ready` reaches it, and
+  /// such a bead can be missed: a deferred one always, since `gc ready`
+  /// cannot select deferred, and a blocked one on a city that keeps run
+  /// beads in one store, where gc 1.5.1's `gc ready --status blocked` lists
+  /// none. The reads run one after another, so such a bead that moves back
+  /// between two of them, as a [release] to open or a reopen does, can be in
+  /// none of them. A bead carries what its read printed: no labels, no dependency
+  /// rows when it tracks the root, and, on a city that keeps run beads in a
+  /// second store, no dependency rows, notes, `started_at` or `closed_at` at
+  /// all.
+  ///
+  /// A read that fails, or answers with anything but its rows, fails the
+  /// call: the list is never empty because a read went unanswered.
   Future<List<Bead>> listByRoot(String rootId);
 
   /// At most [limit] beads that match [query].

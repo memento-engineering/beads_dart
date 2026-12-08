@@ -19,7 +19,10 @@ import 'model.dart';
 /// * [listByRoot] serves `<fixtures>/list-<root>.json` and [searchBeads]
 ///   `<fixtures>/search-<query>.json`, each an empty answer when the file is
 ///   missing; a `.fail` file beside it fails the read with its text as
-///   stderr.
+///   stderr. [listByRoot] keeps the in-memory contract it had when the
+///   transport ran one `gc bd list`: it serves the fixture's beads as they
+///   are, and a failure names `gc bd list`. The bash fake serves the
+///   transport's five reads from their own fixtures instead.
 /// * A missing bead or convoy fixture fails with the fake's own words.
 /// * A write to an id in [refuseWrites] is recorded, then refused.
 /// * [claimHook] answers with [claims] in order: a [HookClaim] is returned

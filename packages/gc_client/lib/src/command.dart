@@ -9,7 +9,10 @@ import 'model.dart';
 // (assets/scripts/lib/common.sh), the release and the hook claims
 // (assets/scripts/judge.sh), the root list (assets/scripts/lib/telemetry.sh),
 // the search (assets/scripts/ops/anchors.sh) and the convoy read
-// (assets/scripts/ops/prepare.sh). The failure rule is gc's own, read from
+// (assets/scripts/ops/prepare.sh). The reads of a run's beads are not the
+// bash seat's: since gc_client 0.6.0, listByRoot merges `gc bd dep list` and
+// `gc ready`, which read every store of a split city, where the root list
+// reads the work store only. The failure rule is gc's own, read from
 // gascity at 4f698fe2 (cmd/gc/cmd_bd.go, cmd/gc/bd_env.go).
 
 /// `gc bd show <id> --json`
@@ -311,8 +314,39 @@ List<String> hookArgs({required bool drainAck}) => [
   '--json',
 ];
 
+/// `gc bd dep list <root> --direction=up --json`: the beads that depend on
+/// [rootId], each row carrying its edge's `dependency_type`. The first of the
+/// five reads `GcClient.listByRoot` makes.
+List<String> dependentsArgs(String rootId) => [
+  'bd',
+  'dep',
+  'list',
+  rootId,
+  '--direction=up',
+  '--json',
+];
+
+/// The statuses `gc ready --status` selects, in the order
+/// `GcClient.listByRoot` reads them. gc refuses `deferred` there.
+const readyStatuses = ['open', 'in_progress', 'blocked', 'closed'];
+
+/// `gc ready --status <status> --include-ephemeral`, then
+/// `--metadata-field gc.root_bead_id=<root> --json`: the beads in [status]
+/// whose `gc.root_bead_id` is [rootId], read across every store of the city.
+List<String> readyArgs(String rootId, String status) => [
+  'ready',
+  '--status',
+  status,
+  '--include-ephemeral',
+  '--metadata-field',
+  'gc.root_bead_id=$rootId',
+  '--json',
+];
+
 /// `gc bd list --all --metadata-field gc.root_bead_id=<root>`, then
-/// `--limit 0 --brief --skip-labels --flat --json`
+/// `--limit 0 --brief --skip-labels --flat --json`: the root list the bash
+/// seat ran, and `GcClient.listByRoot`'s one read before gc_client 0.6.0.
+/// `FakeGcClient` still names a failed `listByRoot` by it.
 List<String> listArgs(String rootId) => [
   'bd',
   'list',
@@ -453,6 +487,63 @@ List<Bead> readBeads(List<String> args, String stdout) {
     for (final item in items)
       Bead.fromJson(item) ?? (throw unexpectedOutput(args, stdout)),
   ];
+}
+
+/// The rows of one read `GcClient.listByRoot` makes, for call [args], each a
+/// bead object: [stdout] must be JSON null (no rows), a JSON array, or an
+/// object whose `issues` is an array. Anything else, including empty
+/// [stdout], text that is not JSON, `{}` and `{"issues":null}`, and an item
+/// that is no bead, is a [GcTransportException], so a read gc could not
+/// answer never lists as an empty run. [stdout] is read with [jsonDecode]
+/// itself, never [decodeJson], which reads text that is not JSON as null.
+List<Map<String, Object?>> readRunRows(List<String> args, String stdout) {
+  final Object? json;
+  try {
+    json = jsonDecode(stdout);
+  } on FormatException {
+    throw unexpectedOutput(args, stdout);
+  }
+  final items = switch (json) {
+    null => const <Object?>[],
+    final List<Object?> items => items,
+    {'issues': final List<Object?> items} => items,
+    _ => throw unexpectedOutput(args, stdout),
+  };
+  return [
+    for (final item in items)
+      item is Map<String, Object?> && Bead.fromJson(item) != null
+          ? item
+          : throw unexpectedOutput(args, stdout),
+  ];
+}
+
+/// The beads of run [rootId] from the rows of its reads: the rows of
+/// `gc bd dep list` ([dependents]) whose `dependency_type` is `tracks` and
+/// whose `gc.root_bead_id` is [rootId], then the rows of each `gc ready` read
+/// ([ready], in [readyStatuses] order), the union by id without the root
+/// itself. A bead that tracks the root without naming it as its run's root,
+/// such as a convoy holding the root, is no step of the run. A bead read
+/// twice keeps its first row, so a bead both reads return is its dependents
+/// row.
+List<Bead> runBeads(
+  String rootId,
+  List<Map<String, Object?>> dependents,
+  List<List<Map<String, Object?>>> ready,
+) {
+  final beads = <String, Bead>{};
+  for (final row in [
+    for (final row in dependents)
+      if (row case {
+        'dependency_type': 'tracks',
+        'metadata': {'gc.root_bead_id': final String root},
+      } when root == rootId)
+        row,
+    for (final rows in ready) ...rows,
+  ]) {
+    final bead = Bead.fromJson(row)!;
+    if (bead.id != rootId) beads.putIfAbsent(bead.id, () => bead);
+  }
+  return [...beads.values];
 }
 
 /// The convoy `gc convoy status --json` printed for call [args]; a
