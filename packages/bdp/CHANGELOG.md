@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.7
 
 - The bd authority writes a create's blockers (bdd-ch0,
   `the-bd-authority-writes-a-creates-blockers-through-bd-create-deps`,
