@@ -1619,6 +1619,42 @@ void main() {
       expect(failure.message, contains('the dependency on t-1'));
     });
 
+    test('a create bd makes with only its first blocker fails unconfirmed, '
+        'naming the dependency on the second alone', () async {
+      bd.add('t-2', title: 'second');
+      final slow = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        within: const Duration(milliseconds: 30),
+      );
+      addTearDown(slow.close);
+      bd.intercept = (arguments) {
+        if (arguments.first == 'list') {
+          for (final row in bd.rows) {
+            if (row['id'] == 't-000') {
+              final kept = [
+                for (final dependency in row['dependencies']! as List<Object?>)
+                  if ((dependency! as Json)['depends_on_id'] == 't-1')
+                    dependency,
+              ];
+              expect(kept, hasLength(1), reason: 'bd wrote the first blocker');
+              row
+                ..['dependencies'] = kept
+                ..['dependency_count'] = kept.length;
+            }
+          }
+        }
+        return null;
+      };
+      final failure = failureOf(
+        await createBlocked(['t-1', 't-2'], through: slow),
+      );
+      expect(failure.kind, BdWriteFailure.unconfirmed);
+      expect(failure.instance, _bead('t-000'));
+      expect(failure.message, contains('the dependency on t-2'));
+      expect(failure.message, isNot(contains('the dependency on t-1')));
+    });
+
     for (final (name, blockers) in <(String, Object?)>[
       ('a text', 't-1'),
       ('null', null),
