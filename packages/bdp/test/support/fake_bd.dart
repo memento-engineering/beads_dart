@@ -295,7 +295,22 @@ final class FakeBd implements BdCli {
     }
   }
 
+  /// `bd create`. Its `--deps=blocked-by:<id>,...` makes the new bead
+  /// depend on each id as `blocks`; a target the store does not hold is
+  /// bd 1.3.4's refusal, and no bead is made.
   BdOutput _create(List<String> arguments) {
+    final blockers = [
+      for (final dependency in _flag(arguments, 'deps')?.split(',') ?? [])
+        dependency.substring('blocked-by:'.length),
+    ];
+    for (final blocker in blockers) {
+      if (!rows.any((row) => row['id'] == blocker)) {
+        return _error(
+          'validation failed: create: dependency target does not exist: '
+          'issue $blocker not found: not found',
+        );
+      }
+    }
     final id = _nextId();
     final row = add(
       id,
@@ -309,6 +324,13 @@ final class FakeBd implements BdCli {
         'notes': ?_flag(arguments, 'notes'),
         'assignee': ?_flag(arguments, 'assignee'),
         'external_ref': ?_flag(arguments, 'external-ref'),
+        if (blockers.isNotEmpty) ...{
+          'dependencies': [
+            for (final blocker in blockers)
+              {'issue_id': id, 'depends_on_id': blocker, 'type': 'blocks'},
+          ],
+          'dependency_count': blockers.length,
+        },
       },
     );
     return _ok(row);

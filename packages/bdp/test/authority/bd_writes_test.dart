@@ -467,6 +467,76 @@ void _writes({required bool journal}) {
     );
   });
 
+  test('a create blocked by a human\'s bead is one bd create, and the bead '
+      'it makes is shown by bd show as depending on it with type blocks, '
+      'confirmed by the read-back', () async {
+    final o = await open();
+    if (o == null) return;
+    final work = await humanCreate(store!, 'the work');
+    await o.authority.refresh();
+    final receipt = await o.authority.mutate('create-bead', {
+      'type': o.authority.beadType,
+      'properties': {
+        'title': 'a follow-up',
+        'external_ref': 'finding:$work',
+        'blocked_by': [work],
+      },
+    }, idempotencyKey: 'blocked');
+    expect(receipt.status, 'completed', reason: '${receipt.json}');
+    expectSchema(receipt.json, 'mutationReceipt');
+    expect(o.bd.writes, [
+      [
+        'create',
+        '--title=a follow-up',
+        '--type=task',
+        '--priority=2',
+        '--deps=blocked-by:$work',
+        '--external-ref=finding:$work',
+        '--json',
+      ],
+    ]);
+    final made =
+        ((receipt.results.single['resource']! as Json)['properties']!
+                as Json)['id']!
+            as String;
+    final shown = (await human(store!, ['show', made, '--json']))!;
+    final bead = shown is List<Object?> ? shown.single! as Json : shown as Json;
+    expect(
+      [
+        for (final dependency
+            in (bead['dependencies']! as List<Object?>).cast<Json>())
+          (dependency['id'], dependency['dependency_type']),
+      ],
+      [(work, 'blocks')],
+    );
+  });
+
+  test('a create blocked by a bead bd does not hold is refused before any '
+      'bd write, and leaves no bead', () async {
+    final o = await open();
+    if (o == null) return;
+    final before = (await human(store!, bdListArguments))! as List<Object?>;
+    final receipt = await o.authority.mutate('create-bead', {
+      'type': o.authority.beadType,
+      'properties': {
+        'title': 'an orphan',
+        'blocked_by': ['t-nowhere'],
+      },
+    }, idempotencyKey: 'orphan');
+    expect(receipt.status, 'failed');
+    expectSchema(receipt.json, 'mutationReceipt');
+    expect(
+      bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem)).kind,
+      BdWriteFailure.refused,
+    );
+    expect(o.bd.writes, isEmpty);
+    final after = (await human(store!, bdListArguments))! as List<Object?>;
+    expect(
+      [for (final row in after.cast<Json>()) row['id']],
+      [for (final row in before.cast<Json>()) row['id']],
+    );
+  });
+
   test('the guarded text update over a human\'s bead is seen whole in the '
       'human\'s own list, beside the notes the human wrote', () async {
     final o = await open();

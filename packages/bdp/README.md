@@ -504,22 +504,35 @@ changes nothing, and names no metadata key, makes no call.
 A create names the Type `<scope>types/bead` (else `type-not-installed`),
 supplies no `id` (bd allocates it), carries a non-empty text `title` and only
 `description`, `design`, `acceptance_criteria`, `notes`, `assignee`,
-`priority` (2 by default), `issue_type` (`task` by default), `external_ref`
-and `metadata`. Its external ref is its `external_ref`, or
+`priority` (2 by default), `issue_type` (`task` by default), `external_ref`,
+`metadata` and `blocked_by`. Its external ref is its `external_ref`, or
 `bdp:<idempotency key>:<operation name>`, the operation's index standing for
 a name it does not declare. A bead the read before it serves under that ref
 is the bead, created no second time; two are `identity-taken`. Otherwise it
 is one `bd create --title= --type= --priority= [--description= --design=
---acceptance= --assignee= --notes=] --external-ref=<ref> --json`, and a
-non-empty `metadata` is then one `bd update --metadata=@<file> --json -- <id>`
-merging it through the same private temporary file, objects and lists
-allowed.
+--acceptance= --assignee= --notes= --deps=blocked-by:<id>,...]
+--external-ref=<ref> --json`, and a non-empty `metadata` is then one
+`bd update --metadata=@<file> --json -- <id>` merging it through the same
+private temporary file, objects and lists allowed.
+
+`blocked_by` is the bd ids of the beads the create is blocked by, a list of
+non-empty texts holding no comma, no id twice. No read serves it. Its ids
+ride the one `bd create` as `--deps=blocked-by:<id>,...`, so bd makes the
+bead and its dependencies in one process, and the create is confirmed only
+once the bead lists a dependency of type `blocks` on each. A blocker the
+read before the create does not serve is `validation-failed` before any
+call (`refused`); one bd no longer holds when it runs is bd's own refusal
+(`rejected`), and bd makes no bead. A create with no `blocked_by`, or an
+empty one, is the call above without `--deps`. A bead the read already
+serves under the create's ref is the bead whatever dependencies it holds,
+and its create is confirmed only when it holds every one named.
 
 A create whose `issue_type` is `gate` is a gate's create. It carries exactly
 `issue_type`, `await_id` (the key it is found again by), `blocks` (the bd id
 of the bead it holds) and `reason`, each a non-empty text; any other
-property, or a missing one, is `validation-failed`, and `blocks`, `reason`
-and `await_id` are refused on any other create. A gate the read before it
+property, or a missing one (`blocked_by` among them), is
+`validation-failed`, and `blocks`, `reason` and `await_id` are refused on any
+other create. A gate the read before it
 serves under that `await_id`, open or closed, is the gate, and no call runs;
 two are `identity-taken`; a `blocks` bead the read does not serve is
 `resource-not-found`. Otherwise it is one `bd gate create --blocks=<work>

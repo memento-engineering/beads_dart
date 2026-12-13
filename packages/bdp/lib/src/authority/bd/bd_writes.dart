@@ -9,7 +9,8 @@
 /// expected revision, and by nothing else. A create that carries metadata is
 /// two calls, the create carrying an external ref and then the update that
 /// merges the metadata, so a bead whose merge failed stays findable by that
-/// ref.
+/// ref. A create's blockers ride the create itself, as `--deps`, so a bead is
+/// never served without the dependencies it was made with.
 ///
 /// One patch is one `bd update`: its label adds and removes, its metadata
 /// merge and its other flags ride one call, and a status change and every
@@ -70,6 +71,10 @@ const bdSuppliedIdTitle = 'bd allocates every bead id';
 /// A bead or a gate's bead the read does not serve.
 const bdNoResourceTitle = 'No such Resource';
 
+/// A create blocked by a bead the read does not serve, refused before any
+/// call.
+const bdNoBlockerTitle = 'No such blocker';
+
 /// A create of a Type that is not installed.
 const bdTypeTitle = 'Type is not installed';
 
@@ -103,7 +108,8 @@ const bdUnconfirmedTitle = 'bd did not confirm the write';
 /// What a failed write through the bd authority was, as
 /// [bdWriteFailureOf] reads its receipt's problem.
 enum BdWriteFailure {
-  /// Refused before any bd call: the change is one bd has no write for.
+  /// Refused before any bd call: the change is one bd has no write for, or
+  /// a create names a blocker the read does not serve.
   refused,
 
   /// bd refused the call; the message is bd's own explanation, whole.
@@ -194,7 +200,9 @@ const bdScalarFlags = {
   'external_ref': 'external-ref',
 };
 
-/// The properties a create may carry.
+/// The properties a create may carry. `blocked_by`, the bd ids of the beads
+/// the create is blocked by, is an argument of bd's create, and no read
+/// serves it: the read-back finds each as a dependency of type `blocks`.
 const bdCreateProperties = {
   ...bdWholeTextFields,
   'notes',
@@ -203,7 +211,15 @@ const bdCreateProperties = {
   'assignee',
   'external_ref',
   'metadata',
+  bdBlockedBy,
 };
+
+/// The property of a create naming the bd ids of the beads it is blocked
+/// by, a list of non-empty texts.
+const bdBlockedBy = 'blocked_by';
+
+/// The type of the dependency a create's blocker is held as.
+const bdBlocksType = 'blocks';
 
 /// The properties a gate's create carries, every one of them a non-empty
 /// text: its `issue_type`, `gate`; the key it is found again by; the bd id
@@ -246,9 +262,9 @@ typedef BdUpdatePlan = ({
   BdDiffering differing,
 });
 
-/// The calls of one create: the create itself, the metadata it merges after
-/// it through bd's file form, each value one [bdMetadataValue] admits, and
-/// how its read-back is confirmed.
+/// The calls of one create: the create itself, carrying the beads it is
+/// blocked by; the metadata it merges after it through bd's file form, each
+/// value one [bdMetadataValue] admits; and how its read-back is confirmed.
 typedef BdCreatePlan = ({
   String ref,
   List<String> create,
@@ -720,9 +736,21 @@ String? _metadataEntry(String path) {
 ///
 /// Its external ref is the `external_ref` property when it carries one, and
 /// otherwise `bdp:<key>:<operation name>`, the operation's index standing
-/// for a name it does not declare. Throws [BdWriteRefused] before any call
-/// for a property a create cannot carry.
-BdCreatePlan planBdCreate(CreateBead operation, String key) {
+/// for a name it does not declare. The beads it is blocked by, [bdBlockedBy],
+/// ride the one `bd create` as `--deps=blocked-by:<id>,...`, and its
+/// read-back holds once the bead lists a dependency of type [bdBlocksType] on
+/// each; a create blocked by none is the call it was before blockers were
+/// written. [served] holds the served properties of the store's beads by bd
+/// id, by which a blocker is resolved.
+///
+/// Throws [BdWriteRefused] before any call for a property a create cannot
+/// carry, a [bdBlockedBy] that is not a list of non-empty texts holding no
+/// comma, naming no id twice, and a blocker [served] does not hold.
+BdCreatePlan planBdCreate(
+  CreateBead operation,
+  String key, {
+  Map<String, JsonMap> served = const {},
+}) {
   if (operation.id != null) throw _suppliedId(operation);
   final properties = operation.properties;
   for (final property in properties.keys) {
@@ -789,12 +817,15 @@ BdCreatePlan planBdCreate(CreateBead operation, String key) {
     for (final MapEntry(key: entry, :value) in metadata.entries)
       _metadataKey(operation, entry): bdMetadataValue(operation, entry, value),
   };
+  final blockedBy = _blockers(operation, served);
   final create = [
     'create',
     '--title=$title',
     '--type=$issueType',
     '--priority=$priority',
     for (final (flag, value) in optional.values) '--$flag=$value',
+    if (blockedBy.isNotEmpty)
+      '--deps=${[for (final id in blockedBy) 'blocked-by:$id'].join(',')}',
     '--external-ref=$ref',
     '--json',
   ];
@@ -816,9 +847,71 @@ BdCreatePlan planBdCreate(CreateBead operation, String key) {
           property,
       for (final MapEntry(key: entry, :value) in metadata.entries)
         if (!_holds(served['metadata'], entry, value)) 'metadata.$entry',
+      for (final blocker in blockedBy)
+        if (!_blockedBy(served, blocker)) 'the dependency on $blocker',
     ],
   );
 }
+
+/// The bd ids [operation]'s create is blocked by, in its order; none when it
+/// carries no [bdBlockedBy].
+///
+/// Throws [BdWriteRefused] for a value that is not a list of non-empty
+/// texts, a text holding a comma, which bd's `--deps` splits on, an id named
+/// twice, and an id [served] does not hold.
+List<String> _blockers(CreateBead operation, Map<String, JsonMap> served) {
+  final value = operation.properties[bdBlockedBy];
+  if (value == null && !operation.properties.containsKey(bdBlockedBy)) {
+    return const [];
+  }
+  if (value is! List<Object?> ||
+      value.any((id) => id is! String || id.isEmpty || id.contains(','))) {
+    throw _invalid(
+      operation,
+      '/properties/$bdBlockedBy',
+      '$bdBlockedBy is a list of bd ids, each a non-empty text holding no '
+          'comma',
+    );
+  }
+  final ids = value.cast<String>();
+  for (final (index, id) in ids.indexed) {
+    if (ids.indexOf(id) != index) {
+      throw _invalid(
+        operation,
+        '/properties/$bdBlockedBy/$index',
+        '$bdBlockedBy names $id twice',
+      );
+    }
+    if (!served.containsKey(id)) {
+      final message = 'bd serves no bead $id for the create to be blocked by';
+      throw BdWriteRefused(
+        AuthorityProblem(
+          'validation-failed',
+          title: bdNoBlockerTitle,
+          detail: message,
+          pointer: '${operation.pointer}/properties/$bdBlockedBy/$index',
+          diagnostics: [
+            {'message': message},
+          ],
+        ),
+      );
+    }
+  }
+  return List.unmodifiable(ids);
+}
+
+/// Whether [served], a bead's served properties, lists a dependency of type
+/// [bdBlocksType] on [blocker].
+bool _blockedBy(JsonMap served, String blocker) =>
+    switch (served['dependencies']) {
+      final List<Object?> dependencies => dependencies.any(
+        (dependency) =>
+            dependency is Map<String, Object?> &&
+            dependency['depends_on_id'] == blocker &&
+            dependency['type'] == bdBlocksType,
+      ),
+      _ => false,
+    };
 
 /// The bd call that creates the gate [operation] asks for, when its Type is
 /// the bead Type and its `issue_type` is `gate`: `bd gate create` blocking

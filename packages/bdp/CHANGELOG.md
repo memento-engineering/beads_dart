@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0-dev.7
+
+- The bd authority writes a create's blockers (bdd-ch0,
+  `the-bd-authority-writes-a-creates-blockers-through-bd-create-deps`,
+  accepted): a create may carry `blocked_by`, the bd ids of the beads it is
+  blocked by, which ride the one `bd create` as
+  `--deps=blocked-by:<id>,...`, no other bd process; the read-back confirms
+  the bead lists a dependency of type `blocks` on each. A blocker the read
+  does not serve is refused before bd runs, and bd's own refusal of one it no
+  longer holds is the write's refusal; neither leaves a bead. A create with
+  no blockers runs the call it ran before.
+
 ## 0.1.0-dev.6
 
 - The bd authority follows bd's events journal when it is on, reading the
