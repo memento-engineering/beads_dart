@@ -1491,6 +1491,160 @@ void main() {
       expect(failure.message, words);
     });
 
+    Future<AuthorityReceipt> createBlocked(
+      Object? blockers, {
+      String key = 'b1',
+      BdScopeAuthority? through,
+    }) => (through ?? authority).mutate('create-bead', {
+      'type': '${scope}types/bead',
+      'properties': {
+        'title': 'follow-up',
+        'external_ref': 'finding:1',
+        'blocked_by': blockers,
+      },
+    }, idempotencyKey: key);
+
+    test('a create carrying blockers is one bd create carrying --deps '
+        'blocked-by each, no other bd write, confirmed by the dependencies it '
+        'reads back, and a retry finds the bead by its ref', () async {
+      bd.add('t-2', title: 'second');
+      final receipt = await createBlocked(['t-1', 't-2']);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      expect(bd.writes, [
+        [
+          'create',
+          '--title=follow-up',
+          '--type=task',
+          '--priority=2',
+          '--deps=blocked-by:t-1,blocked-by:t-2',
+          '--external-ref=finding:1',
+          '--json',
+        ],
+      ]);
+      expect(
+        bd.calls.where((call) => call.first == 'create' || call.first == 'dep'),
+        hasLength(1),
+      );
+      expect(receipt.results.single['outcome'], 'created');
+      expect(
+        (receipt.results.single['resource']! as Json)['id'],
+        _bead('t-000'),
+      );
+      expect(bd.row('t-000')['dependencies'], [
+        {'issue_id': 't-000', 'depends_on_id': 't-1', 'type': 'blocks'},
+        {'issue_id': 't-000', 'depends_on_id': 't-2', 'type': 'blocks'},
+      ]);
+      final again = await createBlocked(['t-1', 't-2'], key: 'b2');
+      expect(again.status, 'completed', reason: '${again.json}');
+      expect((again.results.single['resource']! as Json)['id'], _bead('t-000'));
+      expect(bd.writes, hasLength(1), reason: 'a retry makes no second bead');
+    });
+
+    test('a create with no blockers, or an empty list of them, runs exactly '
+        'the call a create without blocked_by runs', () async {
+      final plain = await authority.mutate('create-bead', {
+        'type': '${scope}types/bead',
+        'properties': {'title': 'follow-up', 'external_ref': 'finding:1'},
+      }, idempotencyKey: 'plain');
+      expect(plain.status, 'completed', reason: '${plain.json}');
+      // The next create under the same ref must make a bead, not find this.
+      bd.remove('t-000');
+      final empty = await createBlocked(const <Object?>[], key: 'empty');
+      expect(empty.status, 'completed', reason: '${empty.json}');
+      const call = [
+        'create',
+        '--title=follow-up',
+        '--type=task',
+        '--priority=2',
+        '--external-ref=finding:1',
+        '--json',
+      ];
+      expect(bd.writes, [call, call]);
+      expect(bd.row('t-001')['dependency_count'], 0);
+      expect(bd.row('t-001').containsKey('dependencies'), isFalse);
+    });
+
+    test('a create whose blocker the read does not serve is refused before '
+        'any bd write, naming the blocker, and leaves no bead', () async {
+      final before = [for (final row in bd.rows) row['id']];
+      final receipt = await createBlocked(['t-1', 't-404']);
+      expect(receipt.problem!['code'], 'validation-failed');
+      expect(receipt.problem!['pointer'], '/properties/blocked_by/1');
+      final failure = failureOf(receipt);
+      expect(failure.kind, BdWriteFailure.refused);
+      expect(failure.message, contains('t-404'));
+      expect(bd.writes, isEmpty);
+      expect([for (final row in bd.rows) row['id']], before);
+    });
+
+    test("a blocker gone by the time bd runs is bd's refusal, rejected in "
+        "bd's own words, and bd leaves no bead", () async {
+      bd.add('t-2', title: 'second');
+      bd.intercept = (arguments) {
+        if (arguments.first == 'create') bd.remove('t-2');
+        return null;
+      };
+      final receipt = await createBlocked(['t-2']);
+      final failure = failureOf(receipt);
+      expect(failure.kind, BdWriteFailure.rejected);
+      expect(failure.message, contains('t-2 not found'));
+      expect(bd.writes.single.first, 'create');
+      expect([for (final row in bd.rows) row['id']], ['t-1']);
+    });
+
+    test('a create bd makes without the dependency it carried fails '
+        'unconfirmed, naming the dependency', () async {
+      final slow = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        within: const Duration(milliseconds: 30),
+      );
+      addTearDown(slow.close);
+      bd.intercept = (arguments) {
+        if (arguments.first == 'list') {
+          for (final row in bd.rows) {
+            if (row['id'] == 't-000') {
+              row
+                ..remove('dependencies')
+                ..['dependency_count'] = 0;
+            }
+          }
+        }
+        return null;
+      };
+      final failure = failureOf(await createBlocked(['t-1'], through: slow));
+      expect(failure.kind, BdWriteFailure.unconfirmed);
+      expect(failure.instance, _bead('t-000'));
+      expect(failure.message, contains('the dependency on t-1'));
+    });
+
+    for (final (name, blockers) in <(String, Object?)>[
+      ('a text', 't-1'),
+      ('null', null),
+      ('a list holding a number', [1]),
+      ('a list holding an empty text', ['']),
+      ('a list holding a comma', ['t-1,t-2']),
+      ('a list naming one id twice', ['t-1', 't-1']),
+    ]) {
+      test('blocked_by as $name is refused before any bd write', () async {
+        final failure = failureOf(await createBlocked(blockers));
+        expect(failure.kind, BdWriteFailure.refused);
+        expect(failure.message, contains('blocked_by'));
+        expect(bd.writes, isEmpty);
+      });
+    }
+
+    test("a gate's create carrying blocked_by is refused before any bd "
+        'write', () async {
+      final receipt = await openGate({
+        ...gate,
+        'blocked_by': ['t-1'],
+      });
+      expect(failureOf(receipt).kind, BdWriteFailure.refused);
+      expect(bd.writes, isEmpty);
+    });
+
     test('every failed write is read back as its kind', () async {
       final refused = failureOf(
         await update([

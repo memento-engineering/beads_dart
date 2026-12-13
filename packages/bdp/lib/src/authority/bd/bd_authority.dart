@@ -49,8 +49,10 @@ import 'bd_writes.dart';
 /// `update-bead-properties` are served; every other operation is refused as
 /// `forbidden` before admission. Among them are the guarded text update,
 /// which sets description, design and acceptance together at an expected
-/// revision; a gate's create, a `create-bead` whose `issue_type` is `gate`,
-/// run as `bd gate create` and found again by its key, never made twice;
+/// revision; a create blocked by beads the store serves, its blockers riding
+/// the one `bd create` as `--deps`; a gate's create, a `create-bead` whose
+/// `issue_type` is `gate`, run as `bd gate create` and found again by its
+/// key, never made twice;
 /// and a gate's resolve, an update closing a gate, run as `bd gate resolve`.
 /// Before each write the store is read whole and the operation's expected
 /// revision checked against it; the operation then runs as the bd calls
@@ -1166,7 +1168,7 @@ final class BdScopeAuthority
     }
     final BdCreatePlan plan;
     try {
-      plan = planBdCreate(operation, key);
+      plan = planBdCreate(operation, key, served: _served);
     } on BdWriteRefused catch (refusal) {
       throw _Failed(refusal.problem);
     }
