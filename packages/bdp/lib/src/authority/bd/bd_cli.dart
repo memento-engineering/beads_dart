@@ -124,8 +124,8 @@ extension BdCalls on BdCli {
 /// Every call passes its arguments as argv, never through a shell, refuses
 /// one holding NUL before anything runs, runs with only [environmentAllowlist]
 /// of the parent's environment plus the store, the actor and bd's
-/// non-interactive mode, and is killed when it runs past [bound]. Calls run
-/// one at a time, in the order they were made.
+/// non-interactive mode, and is killed when it runs past [bound] and then
+/// [drainBound]. Calls run one at a time, in the order they were made.
 final class BdProcessCli implements BdCli {
   /// The CLI at [executable] over the store in [workspace].
   BdProcessCli({
@@ -133,6 +133,7 @@ final class BdProcessCli implements BdCli {
     required this.workspace,
     required this.actor,
     this.bound = const Duration(seconds: 60),
+    this.drainBound = const Duration(seconds: 5),
   });
 
   /// The parent's environment variables a call keeps; every other one is
@@ -156,8 +157,19 @@ final class BdProcessCli implements BdCli {
   /// Who bd records the writes as.
   final String actor;
 
-  /// How long one call may run.
+  /// How long one call may run before it is drained.
   final Duration bound;
+
+  /// How long a call that ran past [bound] is still read for before it is
+  /// killed.
+  ///
+  /// The bound can pass while the caller's event loop was held: bd had
+  /// answered by then, and waits on the full stdout pipe or has exited,
+  /// but the loop has heard neither. So at the bound bd's output is still
+  /// read, and bd exiting within [drainBound] wins: its answer is returned
+  /// whole. A bd still running after it is killed, so no call runs longer
+  /// than [bound] and [drainBound] together.
+  final Duration drainBound;
 
   Future<void> _tail = Future.value();
 
@@ -176,8 +188,8 @@ final class BdProcessCli implements BdCli {
   /// Runs `bd` with [arguments] after every call made before it.
   ///
   /// Throws an [ArgumentError] when an argument holds NUL, before anything
-  /// runs, and a [BdFailure] when bd cannot be started or runs past
-  /// [bound].
+  /// runs, and a [BdFailure] when bd cannot be started or is still running
+  /// once [bound] and then [drainBound] have passed.
   @override
   @effect
   Future<BdOutput> run(List<String> arguments) {
@@ -229,7 +241,12 @@ final class BdProcessCli implements BdCli {
     final stderr = _bytes(process.stderr);
     final int exitCode;
     try {
-      exitCode = await process.exitCode.timeout(bound);
+      exitCode = await process.exitCode.timeout(
+        bound,
+        // stdout and stderr are still read meanwhile, so a bd that waits on
+        // a full pipe finishes writing and exits.
+        onTimeout: () => process.exitCode.timeout(drainBound),
+      );
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;
