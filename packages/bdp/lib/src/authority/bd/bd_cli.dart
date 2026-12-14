@@ -167,8 +167,9 @@ final class BdProcessCli implements BdCli {
   /// answered by then, and waits on the full stdout pipe or has exited,
   /// but the loop has heard neither. So at the bound bd's output is still
   /// read, and bd exiting within [drainBound] wins: its answer is returned
-  /// whole. A bd still running after it is killed, so no call runs longer
-  /// than [bound] and [drainBound] together.
+  /// whole. A bd still running after it is killed, so bd's exit is waited
+  /// for at most [bound] and [drainBound] together. (Its output is read to
+  /// its end, so a child bd leaves holding stdout open is waited for.)
   final Duration drainBound;
 
   Future<void> _tail = Future.value();
@@ -250,7 +251,10 @@ final class BdProcessCli implements BdCli {
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;
-      throw BdFailure(verb, 'ran past $bound and was killed');
+      throw BdFailure(
+        verb,
+        'ran past $bound and a drain of $drainBound, and was killed',
+      );
     }
     try {
       return BdOutput(

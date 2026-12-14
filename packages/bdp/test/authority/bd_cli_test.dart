@@ -37,8 +37,8 @@ void _hold(Duration span) {
 }
 
 void main() {
-  test('a bd that answered while the loop was held past the bound is read '
-      'whole', () async {
+  test('a bd that answered while the loop was held past the bound and the '
+      'drain is read whole', () async {
     // 200 KB: more than the stdout pipe holds, so bd waits on it until the
     // loop reads.
     final fake = await _fake(
@@ -46,11 +46,13 @@ void main() {
     );
     final cli = fake.cli(
       const Duration(seconds: 1),
-      const Duration(seconds: 5),
+      const Duration(seconds: 1),
     );
     final call = cli.run(['list']);
     await Future<void>.delayed(const Duration(milliseconds: 100));
-    _hold(const Duration(seconds: 2));
+    // Longer than the bound and the drain together: the drain is counted
+    // from when the loop hears the bound passed, not from the bound.
+    _hold(const Duration(seconds: 3));
     final output = await call;
     expect(output.exitCode, 0);
     expect(output.stdout.length, 204800);
