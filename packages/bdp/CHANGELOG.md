@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-dev.8
+
+- A bd call whose bound passes is drained before it is killed (bdd-dpp):
+  `BdProcessCli` keeps reading bd's output for a further `drainBound`
+  (5 s unless given), and bd exiting within it wins, its answer returned
+  whole. A caller whose event loop was held past the bound no longer kills
+  a bd that had already answered and waited on the full pipe. A bd still
+  running after the drain is killed and fails `ran past` as before.
+
 ## 0.1.0-dev.7
 
 - The bd authority writes a create's blockers (bdd-ch0,

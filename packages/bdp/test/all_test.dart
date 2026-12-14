@@ -9,6 +9,7 @@ library;
 import 'package:test/test.dart';
 
 import 'authority/bd_authority_test.dart' as authority_bd_authority_test;
+import 'authority/bd_cli_test.dart' as authority_bd_cli_test;
 import 'authority/bd_journal_test.dart' as authority_bd_journal_test;
 import 'authority/bd_server_test.dart' as authority_bd_server_test;
 import 'authority/bd_writes_test.dart' as authority_bd_writes_test;
@@ -35,6 +36,11 @@ import 'test_entry_test.dart' as test_entry_test;
 
 void main() {
   group('authority/bd_authority_test.dart', authority_bd_authority_test.main);
+  group(
+    'authority/bd_cli_test.dart',
+    authority_bd_cli_test.main,
+    testOn: 'posix',
+  );
   group(
     'authority/bd_journal_test.dart',
     authority_bd_journal_test.main,

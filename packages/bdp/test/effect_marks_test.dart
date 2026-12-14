@@ -270,7 +270,7 @@ final _servicePure = {
   'BdStoreServer.url', 'BdStoreServer.bdVersion', 'BdStoreServer.interval',
   'BdStoreServer.followsJournal',
   'BdProcessCli.executable', 'BdProcessCli.workspace', 'BdProcessCli.actor',
-  'BdProcessCli.bound', 'BdProcessCli.environment',
+  'BdProcessCli.bound', 'BdProcessCli.drainBound', 'BdProcessCli.environment',
   'BdProcessCli.environmentAllowlist', 'bdExplain', 'bdWriteFailureOf',
 };
 
