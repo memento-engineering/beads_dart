@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.8
 
 - A bd call whose bound passes is drained before it is killed (bdd-dpp):
   `BdProcessCli` keeps reading bd's output for a further `drainBound`
