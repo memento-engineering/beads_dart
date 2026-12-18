@@ -1,0 +1,28 @@
+[
+  {
+    "id": "lp-2wk",
+    "title": "Build lane: code",
+    "status": "in_progress",
+    "issue_type": "task",
+    "priority": 2,
+    "created_at": "2026-12-17T10:06:00Z",
+    "updated_at": "2026-12-17T10:16:00Z",
+    "started_at": "2026-12-17T10:16:00Z",
+    "metadata": {
+      "gc.attempt": "2",
+      "gc.iteration": "2",
+      "gc.root_bead_id": "lp-0r1",
+      "gc.scope_ref": "code.spec-check.iteration.2",
+      "gc.scope_role": "member",
+      "gc.step_id": "build",
+      "gc.step_ref": "code.spec-check.iteration.2.build"
+    },
+    "dependencies": [
+      {
+        "issue_id": "lp-2wk",
+        "depends_on_id": "lp-2sc",
+        "type": "tracks"
+      }
+    ]
+  }
+]

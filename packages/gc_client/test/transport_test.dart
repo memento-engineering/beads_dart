@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:gc_client/gc_client.dart';
@@ -51,6 +52,7 @@ void main() {
     final work = await transport().showBead('fx-work');
     expect(work.description, 'What to build.');
     expect(work.metadata, {'validation_plan': 'bash tests/run.sh'});
+    expect(logged(), ['bd show fx-step --json', 'bd show fx-work --json']);
   });
 
   test('a missing bead is refused with the bash fake words', () {
@@ -161,10 +163,53 @@ void main() {
     );
   });
 
-  group('listByRoot, through the bash fake, on runs gc 1.5.1 printed', () {
-    /// The fixtures captured from four runs (runs/README.md).
-    final runs = '$fixtures/runs';
+  /// The run fixtures (runs/README.md).
+  final runs = '$fixtures/runs';
 
+  /// The ids of the show files of runs/: every `.json` file whose name
+  /// starts with neither `deps-` nor `ready-`, sorted.
+  List<String> showIds() => [
+    for (final file in Directory(runs).listSync().whereType<File>())
+      if (file.uri.pathSegments.last case final name
+          when name.endsWith('.json') &&
+              !name.startsWith('deps-') &&
+              !name.startsWith('ready-'))
+        name.substring(0, name.length - '.json'.length),
+  ]..sort();
+
+  test('every show file of runs/ is gc bd show\'s one-element array whose '
+      'row is the bead the file names', () {
+    final ids = showIds();
+    expect(ids, isNotEmpty);
+    for (final id in ids) {
+      final json = jsonDecode(File('$runs/$id.json').readAsStringSync());
+      expect(json, isA<List<Object?>>().having((l) => l.length, 'length', 1));
+      expect(
+        ((json as List<Object?>).single as Map<String, Object?>)['id'],
+        id,
+      );
+    }
+  });
+
+  test('gc bd show of several ids prints one array of the rows the bash '
+      'fake holds, in the order asked, leaving out an id it holds none '
+      'for', () async {
+    final ids = showIds();
+    final asked = [ids.first, 'lp-none', ...ids.skip(1)];
+    final result = await Process.run(
+      '${tmp.path}/bin/gc',
+      ['bd', 'show', ...asked, '--json'],
+      environment: {'GC_FIXTURES': runs, 'FAKE_GC_LOG': log.path},
+    );
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    expect([
+      for (final row in jsonDecode(result.stdout as String) as List<Object?>)
+        (row as Map<String, Object?>)['id'],
+    ], ids);
+    expect(logged(), ['bd show ${asked.join(' ')} --json']);
+  });
+
+  group('listByRoot, through the bash fake, on runs gc 1.5.1 printed', () {
     /// What the bash fake logs for the five reads of run [root], in order.
     List<String> reads(String root) => [
       'bd dep list $root --direction=up --json',

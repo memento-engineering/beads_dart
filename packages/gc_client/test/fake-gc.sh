@@ -3,7 +3,13 @@
 # placed first on PATH as `gc`. NOT for production. It implements exactly these verbs of
 # the `gc` command lines that SubprocessGcClient (packages/gc_client) runs:
 #
-#   bd show <id> --json   -> prints $GC_FIXTURES/<id>.json (exit 1 if absent)
+#   bd show <id>... --json -> records `bd show <ids> --json`. With one id, prints
+#                             $GC_FIXTURES/<id>.json as is (exit 1 if absent). With
+#                             several, prints one JSON array of the rows their files
+#                             hold, in the order asked, leaving out an id with no
+#                             file. A show file is gc bd show's answer for one id: a
+#                             one-element array, `[` alone on its first line and `]`
+#                             alone on its last, so the rows between splice.
 #   bd create ...          -> records the invocation, prints {"id":"$FAKE_GC_CREATE_ID"}
 #                             (fx-new-1 unset); exit 1 when $FAKE_GC_FAIL_CREATE is set
 #   bd update <id> ...     -> records the invocation to $FAKE_GC_LOG, exit 0
@@ -60,11 +66,30 @@ if [ "$sub" = ready ]; then
 fi
 case "$sub $verb" in
   "bd show")
-    id="${3:-}"
-    f="${GC_FIXTURES:-.}/$id.json"
-    if [ -f "$f" ]; then cat "$f"; exit 0; fi
-    printf 'fake-gc: no fixture for bead %s (looked in %s)\n' "$id" "$f" >&2
-    exit 1
+    shift 2
+    _log "bd show $*"
+    ids=""; n=0
+    for arg in "$@"; do
+      case "$arg" in -*) ;; *) ids="$ids $arg"; n=$((n + 1)) ;; esac
+    done
+    if [ "$n" -le 1 ]; then
+      id="${ids# }"
+      f="${GC_FIXTURES:-.}/$id.json"
+      if [ -f "$f" ]; then cat "$f"; exit 0; fi
+      printf 'fake-gc: no fixture for bead %s (looked in %s)\n' "$id" "$f" >&2
+      exit 1
+    fi
+    printf '[\n'
+    sep=""
+    for id in $ids; do
+      f="${GC_FIXTURES:-.}/$id.json"
+      [ -f "$f" ] || continue
+      [ -n "$sep" ] && printf ',\n'
+      sed '1d;$d' "$f"
+      sep=1
+    done
+    printf ']\n'
+    exit 0
     ;;
   "bd update")
     shift 2
