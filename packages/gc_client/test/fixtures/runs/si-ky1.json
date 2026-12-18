@@ -1,0 +1,34 @@
+[
+  {
+    "id": "si-ky1",
+    "title": "Step A",
+    "status": "closed",
+    "priority": 2,
+    "issue_type": "task",
+    "owner": "gc",
+    "created_at": "2026-12-08T00:20:16Z",
+    "created_by": "gc",
+    "updated_at": "2026-12-08T00:20:26Z",
+    "started_at": "2026-12-08T00:20:16Z",
+    "closed_at": "2026-12-08T00:20:26Z",
+    "metadata": {
+      "gc.native_step_dependencies.v1": "[]",
+      "gc.outcome": "pass",
+      "gc.root_bead_id": "si-rvf",
+      "gc.root_store_ref": "city:single",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-08T00:20:17Z",
+      "gc.step_id": "probe-graph.step-a",
+      "gc.step_ref": "probe-graph.step-a",
+      "houston.op": "a"
+    },
+    "dependencies": [
+      {
+        "issue_id": "si-ky1",
+        "depends_on_id": "si-rvf",
+        "type": "tracks"
+      }
+    ]
+  }
+]

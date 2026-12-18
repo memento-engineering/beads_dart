@@ -16,7 +16,8 @@ register:
   obsoletes: []
   updates: []
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - gc-client-reads-every-listed-bead-through-one-gc-bd-show
   bead: "bdd-wba"
   legacy-id: null
 ---

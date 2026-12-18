@@ -1,0 +1,30 @@
+[
+  {
+    "id": "ci-xjq",
+    "title": "Step D",
+    "status": "open",
+    "issue_type": "task",
+    "created_at": "2026-12-07T23:51:40Z",
+    "updated_at": "2026-12-07T23:51:40Z",
+    "metadata": {
+      "gc.infra_migrated_from": "work",
+      "gc.native_step_dependencies.v1": "[\"probe-graph.step-a\"]",
+      "gc.root_bead_id": "ci-740",
+      "gc.root_store_ref": "city:city",
+      "gc.routed_to": "mayor",
+      "gc.run_target": "mayor",
+      "gc.step_defined_emitted": "2026-12-07T23:51:40Z",
+      "gc.step_id": "probe-graph.step-d",
+      "gc.step_ref": "probe-graph.step-d",
+      "houston.op": "d",
+      "houston.probe": "run1-ci-xjq"
+    },
+    "dependencies": [
+      {
+        "issue_id": "ci-xjq",
+        "depends_on_id": "ci-740",
+        "type": "tracks"
+      }
+    ]
+  }
+]

@@ -777,7 +777,8 @@ void main() {
     /// How a message names read [index] of [reads].
     String words(int index) => index == 0 ? 'gc bd dep list r-1' : 'gc ready';
 
-    test('runs one gc bd dep list, then gc ready for each status', () async {
+    test('runs one gc bd dep list, then gc ready for each status, and no '
+        'gc bd show on an empty union', () async {
       final runner = Scripted();
       await SubprocessGcClient(runner: runner.call).listByRoot('r-1');
       expect([for (final run in runner.runs) run.arguments], reads);
@@ -787,7 +788,8 @@ void main() {
     });
 
     test('lists every bead that tracks the root, then every bead gc ready '
-        'reads, each once and without the root', () async {
+        'reads, each once and without the root, each as one gc bd show over '
+        'them all printed it', () async {
       final runner = Scripted({
         0: (
           0,
@@ -819,16 +821,47 @@ void main() {
               '"updated_at":"2026-12-07T17:55:27.426582-06:00"}]',
           '',
         ),
+        // gc bd show prints the rows in an order of its own.
+        5: (
+          0,
+          '[{"id":"s-4","status":"closed",'
+              '"closed_at":"2026-12-07T17:55:27.426582-06:00"},'
+              '{"id":"s-6","status":"blocked"},'
+              '{"id":"s-5","status":"in_progress"},'
+              '{"id":"s-3","status":"open"},'
+              '{"id":"s-2","status":"deferred"},'
+              '{"id":"s-1","status":"closed",'
+              '"closed_at":"2026-12-07T23:52:12Z",'
+              '"dependencies":[{"issue_id":"s-1","depends_on_id":"r-1",'
+              '"type":"tracks"}]}]',
+          '',
+        ),
       });
       final beads = await SubprocessGcClient(
         runner: runner.call,
       ).listByRoot('r-1');
+      expect(runner.runs, hasLength(6));
+      expect(runner.runs[5].arguments, [
+        'bd',
+        'show',
+        's-1',
+        's-2',
+        's-3',
+        's-5',
+        's-6',
+        's-4',
+        '--json',
+      ]);
       expect(
         [for (final b in beads) b.id],
         ['s-1', 's-2', 's-3', 's-5', 's-6', 's-4'],
       );
       expect(beads[0].closedAt, '2026-12-07T23:52:12Z');
-      expect(beads[0].dependencies, isEmpty);
+      expect(
+        beads[0].dependencies,
+        contains(const BeadDependency(id: 'r-1', type: 'tracks')),
+      );
+      expect(beads[5].closedAt, '2026-12-07T17:55:27.426582-06:00');
       expect(beads[1].status, 'deferred');
       expect(beads[3].status, 'in_progress');
       expect(beads[4].status, 'blocked');
@@ -848,19 +881,22 @@ void main() {
               '"metadata":{"gc.root_bead_id":"r-1"}}]',
           '',
         ),
+        5: (0, '[{"id":"s-1","status":"open"}]', ''),
       });
       final beads = await SubprocessGcClient(
         runner: runner.call,
       ).listByRoot('r-1');
       expect([for (final b in beads) b.id], ['s-1']);
+      expect(runner.runs[5].arguments, ['bd', 'show', 's-1', '--json']);
     });
 
-    test('a run whose five answers are all empty arrays or null lists as '
-        'empty', () async {
+    test('a run whose five answers are all empty arrays or null, or hold '
+        'only the root, lists as empty and runs no gc bd show', () async {
       for (final answers in [
         <int, (int, String, String)>{},
         {for (var i = 0; i < 5; i++) i: (0, 'null', '')},
         {0: (0, 'null\n', ''), 2: (0, '{"issues":[]}', ''), 4: (0, '[]', '')},
+        {1: (0, '[{"id":"r-1","status":"open"}]', '')},
       ]) {
         final runner = Scripted(answers);
         expect(
@@ -947,8 +983,8 @@ void main() {
           ),
         ]) {
       for (var i = 0; i < 5; i++) {
-        test('$failure from read ${i + 1} of 5 fails the list, and no read '
-            'after it runs', () async {
+        test('$failure from read ${i + 1} of the five membership reads fails '
+            'the list, and no read after it runs', () async {
           final runner = Scripted({i: answer(i)});
           await expectLater(
             SubprocessGcClient(runner: runner.call).listByRoot('r-1'),
@@ -958,6 +994,162 @@ void main() {
         });
       }
     }
+  });
+
+  group('the sixth read', () {
+    const s1Open = '{"id":"s-1","status":"open"}';
+    const s1Closed = '{"id":"s-1","status":"closed"}';
+    const s2Closed = '{"id":"s-2","status":"closed"}';
+    const s2Dated =
+        '{"id":"s-2","status":"closed","closed_at":"2026-12-07T23:52:12Z"}';
+    const unreachable = 'gc bd: managed Dolt unreachable; bd fell back\n';
+    const noIssue = 'Error: no issue found matching s-2\n';
+
+    /// The six runs of run r-1 whose union is s-1 (open, unless
+    /// [bothClosed]) and s-2 (closed), the sixth answered with [show].
+    Scripted scripted((int, String, String) show, {bool bothClosed = false}) =>
+        Scripted({
+          1: (0, '[${bothClosed ? s1Closed : s1Open}]', ''),
+          4: (0, '[$s2Closed]', ''),
+          5: show,
+        });
+
+    for (final (name, show, matcher, bothClosed)
+        in <(String, (int, String, String), Matcher, bool)>[
+          (
+            'exiting 4',
+            (4, '', unreachable),
+            transport('gc bd show s-1 s-2 exited 4', 4),
+            false,
+          ),
+          (
+            'exiting 1',
+            (1, '', noIssue),
+            refusal(
+              'gc bd show s-1 s-2 exited 1: Error: no issue found matching s-2',
+              1,
+            ),
+            false,
+          ),
+          (
+            'printing text that is not JSON',
+            (0, 'not json', ''),
+            transport(
+              'gc bd show s-1 s-2 printed unexpected output: not json',
+              0,
+            ),
+            false,
+          ),
+          (
+            'printing nothing',
+            (0, '', ''),
+            transport(
+              'gc bd show s-1 s-2 printed unexpected output: (empty)',
+              0,
+            ),
+            false,
+          ),
+          (
+            'printing null',
+            (0, 'null', ''),
+            transport('gc bd show s-1 s-2 printed unexpected output: null', 0),
+            false,
+          ),
+          (
+            'printing {}',
+            (0, '{}', ''),
+            transport('gc bd show s-1 s-2 printed unexpected output: {}', 0),
+            false,
+          ),
+          (
+            'printing a bare bead object',
+            (0, s1Open, ''),
+            transport(
+              'gc bd show s-1 s-2 printed unexpected output: $s1Open',
+              0,
+            ),
+            false,
+          ),
+          (
+            'printing a row with no id',
+            (0, '[$s1Open,{"status":"closed"}]', ''),
+            transport(
+              'gc bd show s-1 s-2 printed unexpected output: '
+              '[$s1Open,{"status":"closed"}]',
+              0,
+            ),
+            false,
+          ),
+          (
+            'printing []',
+            (0, '[]', ''),
+            transport('gc bd show printed no row for s-1, s-2', 0),
+            false,
+          ),
+          (
+            'printing no row for s-1',
+            (0, '[$s2Dated]', ''),
+            transport('gc bd show printed no row for s-1', 0),
+            false,
+          ),
+          (
+            'printing closed s-2 with no closed_at',
+            (0, '[$s1Open,$s2Closed]', ''),
+            transport('gc bd show printed no closed_at for closed s-2', 0),
+            false,
+          ),
+          (
+            'printing closed s-2 with a null closed_at',
+            (
+              0,
+              '[$s1Open,{"id":"s-2","status":"closed","closed_at":null}]',
+              '',
+            ),
+            transport('gc bd show printed no closed_at for closed s-2', 0),
+            false,
+          ),
+          (
+            'printing closed s-2 with an empty closed_at',
+            (0, '[$s1Open,{"id":"s-2","status":"closed","closed_at":""}]', ''),
+            transport('gc bd show printed no closed_at for closed s-2', 0),
+            false,
+          ),
+          (
+            'printing closed s-1 and s-2, both undated',
+            (0, '[$s2Closed,$s1Closed]', ''),
+            transport('gc bd show printed no closed_at for closed s-1, s-2', 0),
+            true,
+          ),
+        ]) {
+      test('$name fails the list, naming the beads at fault', () async {
+        final runner = scripted(show, bothClosed: bothClosed);
+        await expectLater(
+          SubprocessGcClient(runner: runner.call).listByRoot('r-1'),
+          throwsA(matcher),
+        );
+        expect(runner.runs, hasLength(6));
+        expect(runner.runs[5].arguments, [
+          'bd',
+          'show',
+          's-1',
+          's-2',
+          '--json',
+        ]);
+      });
+    }
+
+    test('a row for a bead the run does not hold is left out', () async {
+      final runner = scripted((
+        0,
+        '[{"id":"s-9","status":"open"},$s2Dated,$s1Open]',
+        '',
+      ));
+      final beads = await SubprocessGcClient(
+        runner: runner.call,
+      ).listByRoot('r-1');
+      expect([for (final b in beads) b.id], ['s-1', 's-2']);
+      expect(beads[1].closedAt, '2026-12-07T23:52:12Z');
+    });
   });
 }
 

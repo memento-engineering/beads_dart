@@ -98,13 +98,17 @@ abstract interface class GcClient {
   /// beads in one store, where gc 1.5.1's `gc ready --status blocked` lists
   /// none. The reads run one after another, so such a bead that moves back
   /// between two of them, as a [release] to open or a reopen does, can be in
-  /// none of them. A bead carries what its read printed: no labels, no dependency
-  /// rows when it tracks the root, and, on a city that keeps run beads in a
-  /// second store, no dependency rows, notes, `started_at` or `closed_at` at
-  /// all.
+  /// none of them.
+  ///
+  /// Each listed bead is its `gc bd show` row, whichever read reached it:
+  /// it carries the `started_at`, `closed_at`, labels, notes and dependency
+  /// rows gc prints for it.
   ///
   /// A read that fails, or answers with anything but its rows, fails the
-  /// call: the list is never empty because a read went unanswered.
+  /// call: the list is never empty because a read went unanswered. The call
+  /// also fails when `gc bd show` fails, prints no row for a bead the run
+  /// holds, or prints a closed bead without its `closed_at`, naming those
+  /// beads, so a bead is never listed undated.
   Future<List<Bead>> listByRoot(String rootId);
 
   /// At most [limit] beads that match [query].

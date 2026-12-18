@@ -1,0 +1,37 @@
+[
+  {
+    "id": "houston-j3xuz",
+    "title": "Spec committee lane: coherence",
+    "status": "closed",
+    "issue_type": "task",
+    "priority": 2,
+    "created_at": "2026-10-27T02:31:50Z",
+    "updated_at": "2026-10-27T04:22:11Z",
+    "started_at": "2026-10-27T02:31:50Z",
+    "closed_at": "2026-10-27T04:22:11Z",
+    "metadata": {
+      "gc.attempt": "2",
+      "gc.iteration": "2",
+      "gc.kind": "task",
+      "gc.outcome": "pass",
+      "gc.root_bead_id": "houston-3wlo1",
+      "gc.root_store_ref": "city:houston",
+      "gc.scope_ref": "code.spec-check.iteration.2",
+      "gc.scope_role": "member",
+      "gc.step_id": "coherence",
+      "gc.step_ref": "code.spec-check.iteration.2.coherence"
+    },
+    "dependencies": [
+      {
+        "issue_id": "houston-j3xuz",
+        "depends_on_id": "houston-0shrr",
+        "type": "blocks"
+      },
+      {
+        "issue_id": "houston-j3xuz",
+        "depends_on_id": "houston-l1pc8",
+        "type": "tracks"
+      }
+    ]
+  }
+]

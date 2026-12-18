@@ -21,8 +21,9 @@ typedef GcRunner =
 /// command line the bash seat ran for the same call: [showBead] runs
 /// `gc bd show <id> --json`, [release] runs
 /// `gc bd update <id> --status <status> --assignee '' --force`, and so on.
-/// [listByRoot] is the one call that spawns several: five reads that reach
-/// every store of the city.
+/// [listByRoot] is the one call that spawns several: five membership reads
+/// that reach every store of the city, then one `gc bd show` over every bead
+/// they hold.
 ///
 /// A call that cannot start `gc`, or that exits 0 without the JSON it asked
 /// for, fails with a [GcTransportException]. A non-zero exit is read as gc
@@ -148,11 +149,13 @@ final class SubprocessGcClient implements GcClient {
     throw unexpectedOutput(args, stdout);
   }
 
-  /// Runs five reads, one after another, and lists their union as
-  /// [runBeads] merges them: [dependentsArgs], keeping the rows that track
-  /// the root, then [readyArgs] for each of [readyStatuses]. Every read must
-  /// exit 0 and answer as [readRunRows] reads, or the call throws and no
-  /// read after it runs.
+  /// Runs five membership reads, one after another, and takes their union
+  /// as [runBeads] merges them: [dependentsArgs], keeping the rows that track
+  /// the root, then [readyArgs] for each of [readyStatuses]. Then one
+  /// `gc bd show` over every bead they hold ([showRunArgs]) gives each listed
+  /// bead as [readShownBeads] reads it, in the union's order. Every read must
+  /// exit 0 and answer as its reader reads, or the call throws and no read
+  /// after it runs. An empty union makes no `gc bd show`.
   @override
   Future<List<Bead>> listByRoot(String rootId) async {
     final dependents = dependentsArgs(rootId);
@@ -162,7 +165,11 @@ final class SubprocessGcClient implements GcClient {
       final args = readyArgs(rootId, status);
       ready.add(readRunRows(args, await _call(args)));
     }
-    return runBeads(rootId, tracked, ready);
+    final members = runBeads(rootId, tracked, ready);
+    if (members.isEmpty) return members;
+    final ids = [for (final bead in members) bead.id];
+    final show = showRunArgs(ids);
+    return readShownBeads(show, ids, await _call(show));
   }
 
   @override
