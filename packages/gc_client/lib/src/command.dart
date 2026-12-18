@@ -10,13 +10,20 @@ import 'model.dart';
 // (assets/scripts/judge.sh), the root list (assets/scripts/lib/telemetry.sh),
 // the search (assets/scripts/ops/anchors.sh) and the convoy read
 // (assets/scripts/ops/prepare.sh). The reads of a run's beads are not the
-// bash seat's: since gc_client 0.6.0, listByRoot merges `gc bd dep list` and
-// `gc ready`, which read every store of a split city, where the root list
-// reads the work store only. The failure rule is gc's own, read from
+// bash seat's: since gc_client 0.6.0, listByRoot's membership reads merge
+// `gc bd dep list` and `gc ready`, which read every store of a split city,
+// where the root list reads the work store only; since 0.7.0 a sixth read,
+// one `gc bd show` over every bead they hold, gives each listed bead whole,
+// dated. The failure rule is gc's own, read from
 // gascity at 4f698fe2 (cmd/gc/cmd_bd.go, cmd/gc/bd_env.go).
 
 /// `gc bd show <id> --json`
 List<String> showArgs(String id) => ['bd', 'show', id, '--json'];
+
+/// `gc bd show <id>... --json`, naming every id of [ids] in its order: the
+/// read after `GcClient.listByRoot`'s membership reads that gives each bead
+/// of the run whole.
+List<String> showRunArgs(List<String> ids) => ['bd', 'show', ...ids, '--json'];
 
 /// `gc bd update <id> --set-metadata <key>=<value> ...`, one flag per entry
 /// in the order of [metadata]; an [ArgumentError] when [metadata] is empty or
@@ -316,7 +323,7 @@ List<String> hookArgs({required bool drainAck}) => [
 
 /// `gc bd dep list <root> --direction=up --json`: the beads that depend on
 /// [rootId], each row carrying its edge's `dependency_type`. The first of the
-/// five reads `GcClient.listByRoot` makes.
+/// membership reads `GcClient.listByRoot` makes.
 List<String> dependentsArgs(String rootId) => [
   'bd',
   'dep',
@@ -489,7 +496,8 @@ List<Bead> readBeads(List<String> args, String stdout) {
   ];
 }
 
-/// The rows of one read `GcClient.listByRoot` makes, for call [args], each a
+/// The rows of one membership read `GcClient.listByRoot` makes, for call
+/// [args], each a
 /// bead object: [stdout] must be JSON null (no rows), a JSON array, or an
 /// object whose `issues` is an array. Anything else, including empty
 /// [stdout], text that is not JSON, `{}` and `{"issues":null}`, and an item
@@ -523,8 +531,8 @@ List<Map<String, Object?>> readRunRows(List<String> args, String stdout) {
 /// ([ready], in [readyStatuses] order), the union by id without the root
 /// itself. A bead that tracks the root without naming it as its run's root,
 /// such as a convoy holding the root, is no step of the run. A bead read
-/// twice keeps its first row, so a bead both reads return is its dependents
-/// row.
+/// twice keeps its first row. The union decides which beads the run holds
+/// and their order; [readShownBeads] gives each its fields.
 List<Bead> runBeads(
   String rootId,
   List<Map<String, Object?>> dependents,
@@ -544,6 +552,61 @@ List<Bead> runBeads(
     if (bead.id != rootId) beads.putIfAbsent(bead.id, () => bead);
   }
   return [...beads.values];
+}
+
+/// The beads [ids] as `gc bd show <id>... --json` (call [args]) printed them
+/// in [stdout], in [ids] order, whatever order gc printed them in. A row for
+/// an id [ids] does not hold is left out, and a second row for an id is
+/// ignored.
+///
+/// [stdout] is read with [jsonDecode] itself and must be a JSON array whose
+/// every item is a bead row; anything else, null, `{}` and empty [stdout]
+/// included, is [unexpectedOutput]. Then a [GcTransportException] of exit
+/// code 0 when an id of [ids] has no row
+/// (`gc bd show printed no row for <id>, <id>`), and then when the row of an
+/// id of [ids] has status `closed` and no `closed_at`, or an empty one
+/// (`gc bd show printed no closed_at for closed <id>, <id>`), each naming
+/// the ids at fault in [ids] order. A bead gc could not date is never listed
+/// undated.
+List<Bead> readShownBeads(List<String> args, List<String> ids, String stdout) {
+  final Object? json;
+  try {
+    json = jsonDecode(stdout);
+  } on FormatException {
+    throw unexpectedOutput(args, stdout);
+  }
+  if (json is! List<Object?>) throw unexpectedOutput(args, stdout);
+  final rows = <String, Bead>{};
+  for (final item in json) {
+    final bead = item is Map<String, Object?> ? Bead.fromJson(item) : null;
+    if (bead == null) throw unexpectedOutput(args, stdout);
+    rows.putIfAbsent(bead.id, () => bead);
+  }
+  final missing = [
+    for (final id in ids)
+      if (!rows.containsKey(id)) id,
+  ];
+  if (missing.isNotEmpty) {
+    throw GcTransportException(
+      'gc bd show printed no row for ${missing.join(', ')}',
+      exitCode: 0,
+    );
+  }
+  final undated = [
+    for (final id in ids)
+      if (rows[id]! case Bead(
+        status: 'closed',
+        :final closedAt,
+      ) when closedAt == null || closedAt.isEmpty)
+        id,
+  ];
+  if (undated.isNotEmpty) {
+    throw GcTransportException(
+      'gc bd show printed no closed_at for closed ${undated.join(', ')}',
+      exitCode: 0,
+    );
+  }
+  return [for (final id in ids) rows[id]!];
 }
 
 /// The convoy `gc convoy status --json` printed for call [args]; a

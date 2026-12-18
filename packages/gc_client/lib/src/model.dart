@@ -99,8 +99,8 @@ final class Bead {
   final Map<String, String> metadata;
 
   /// The labels (`labels`), in the order gc prints them; empty when gc
-  /// prints none. `gc bd show` prints them; neither read of
-  /// `GcClient.listByRoot` does, so a bead it lists has none.
+  /// prints none. `gc bd show` prints them, so every bead
+  /// `GcClient.listByRoot` lists carries them too.
   final List<String> labels;
 
   /// The beads this bead depends on (`dependencies`), in the order gc prints

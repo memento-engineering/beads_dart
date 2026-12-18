@@ -210,18 +210,26 @@ void main() {
   });
 
   group('listByRoot, through the bash fake, on runs gc 1.5.1 printed', () {
-    /// What the bash fake logs for the five reads of run [root], in order.
-    List<String> reads(String root) => [
+    /// What the bash fake logs for the five membership reads of run [root],
+    /// in order.
+    List<String> membership(String root) => [
       'bd dep list $root --direction=up --json',
       for (final status in ['open', 'in_progress', 'blocked', 'closed'])
         'ready --status $status --include-ephemeral '
             '--metadata-field gc.root_bead_id=$root --json',
     ];
 
-    /// The beads listByRoot lists for [root], by id.
-    Future<Map<String, Bead>> list(String root) async => {
+    /// What the bash fake logs for the six reads of run [root] whose union
+    /// holds [ids]: the membership reads, then one gc bd show over [ids].
+    List<String> reads(String root, List<String> ids) => [
+      ...membership(root),
+      'bd show ${ids.join(' ')} --json',
+    ];
+
+    /// The beads listByRoot lists for [root], by id, from [dir].
+    Future<Map<String, Bead>> list(String root, [String? dir]) async => {
       for (final bead in await transport({
-        'GC_FIXTURES': runs,
+        'GC_FIXTURES': dir ?? runs,
       }).listByRoot(root))
         bead.id: bead,
     };
@@ -231,55 +239,61 @@ void main() {
       'the blocked finalize bead gc ready --status blocked left out',
       () async {
         final beads = await list('si-rvf');
-        expect(logged(), reads('si-rvf'));
-        expect(beads.keys, ['si-4wx', 'si-cif', 'si-cwx', 'si-ky1', 'si-zop']);
+        const ids = ['si-4wx', 'si-cif', 'si-cwx', 'si-ky1', 'si-zop'];
+        expect(logged(), reads('si-rvf', ids));
+        expect(beads.keys, ids);
         expect(beads['si-cif']!.status, 'deferred');
         expect(beads['si-zop']!.status, 'blocked');
-        // Read by both, si-ky1 is its dependents row: it has the closed_at
-        // only that row prints, and not the dependency rows only gc ready's
-        // prints. Timestamps in UTC with Z are kept as gc printed them.
+        // Read by both, si-ky1 is its gc bd show row: its dates and the
+        // dependency rows that row prints. Timestamps in UTC with Z are kept
+        // as gc printed them.
         expect(beads['si-ky1']!.closedAt, '2026-12-08T00:20:26Z');
-        expect(beads['si-ky1']!.dependencies, isEmpty);
+        expect(beads['si-ky1']!.startedAt, '2026-12-08T00:20:16Z');
+        expect(
+          beads['si-ky1']!.dependencies,
+          contains(const BeadDependency(id: 'si-rvf', type: 'tracks')),
+        );
         expect(beads['si-4wx']!.startedAt, '2026-12-08T00:20:27Z');
         expect(beads['si-ky1']!.metadata['gc.root_bead_id'], 'si-rvf');
       },
     );
 
-    test('a run migrated into the split: every step, with no started_at, '
-        'closed_at, labels or dependency rows', () async {
+    test('a run migrated into the split: every step, each as gc bd show '
+        'printed it, dated and tracking the root', () async {
       final beads = await list('ci-740');
-      expect(logged(), reads('ci-740'));
-      expect(beads.keys, ['ci-4oa', 'ci-7c2', 'ci-uzi', 'ci-vrv', 'ci-xjq']);
+      const ids = ['ci-4oa', 'ci-7c2', 'ci-uzi', 'ci-vrv', 'ci-xjq'];
+      expect(logged(), reads('ci-740', ids));
+      expect(beads.keys, ids);
       for (final bead in beads.values) {
-        expect(bead.startedAt, isNull);
-        expect(bead.closedAt, isNull);
-        expect(bead.labels, isEmpty);
-        expect(bead.dependencies, isEmpty);
-        expect(bead.notes, isEmpty);
+        expect(
+          bead.dependencies,
+          contains(const BeadDependency(id: 'ci-740', type: 'tracks')),
+        );
       }
       expect(beads['ci-uzi']!.status, 'closed');
+      expect(beads['ci-uzi']!.closedAt, '2026-12-07T23:51:40Z');
+      expect(beads['ci-uzi']!.startedAt, '2026-12-07T23:51:40Z');
+      expect(beads['ci-4oa']!.startedAt, '2026-12-07T23:51:40Z');
     });
 
     test('a run minted after the split: every step, the deferred one '
         'included, its timestamps at a local offset read', () async {
       final beads = await list('gcg-1025');
-      expect(logged(), reads('gcg-1025'));
-      expect(beads.keys, [
-        'gcg-1026',
-        'gcg-1027',
-        'gcg-1028',
-        'gcg-1029',
-        'gcg-1030',
-      ]);
+      const ids = ['gcg-1026', 'gcg-1027', 'gcg-1028', 'gcg-1029', 'gcg-1030'];
+      expect(logged(), reads('gcg-1025', ids));
+      expect(beads.keys, ids);
       expect(beads['gcg-1029']!.status, 'deferred');
       expect(beads['gcg-1029']!.metadata['gc.step_ref'], 'probe-graph.step-d');
+      expect(beads['gcg-1026']!.closedAt, '2026-12-07T17:55:27.426582-06:00');
     });
 
     test('a run with a second loop iteration: its beads, which track the '
-        "iteration's scope and not the root, come from gc ready", () async {
+        "iteration's scope and not the root, come from gc ready and are "
+        'dated by gc bd show', () async {
       final beads = await list('houston-3wlo1');
-      expect(logged(), reads('houston-3wlo1'));
-      expect(beads.keys, ['houston-1okmf', 'houston-j3xuz', 'houston-l1pc8']);
+      const ids = ['houston-1okmf', 'houston-j3xuz', 'houston-l1pc8'];
+      expect(logged(), reads('houston-3wlo1', ids));
+      expect(beads.keys, ids);
       expect(
         beads['houston-j3xuz']!.metadata['gc.step_ref'],
         'code.spec-check.iteration.2.coherence',
@@ -288,9 +302,86 @@ void main() {
         beads['houston-j3xuz']!.dependencies,
         contains(const BeadDependency(id: 'houston-l1pc8', type: 'tracks')),
       );
-      // houston-1okmf, which gc ready read too, is its dependents row.
+      // gc ready printed houston-j3xuz without closed_at; gc bd show prints it.
+      expect(beads['houston-j3xuz']!.closedAt, '2026-10-27T04:22:11Z');
+      // houston-1okmf, which both reads reached, is its gc bd show row.
       expect(beads['houston-1okmf']!.closedAt, '2026-10-27T04:46:16Z');
-      expect(beads['houston-1okmf']!.dependencies, isEmpty);
+      expect(
+        beads['houston-1okmf']!.dependencies,
+        contains(const BeadDependency(id: 'houston-3wlo1', type: 'tracks')),
+      );
+    });
+
+    test('a loop that ran twice on a single-store city: gc ready prints its '
+        'second iteration undated, and gc bd show dates every bead', () async {
+      // The premise: neither gc ready file prints a date.
+      for (final status in ['closed', 'in_progress']) {
+        final rows =
+            jsonDecode(
+                  File('$runs/ready-lp-0r1-$status.json').readAsStringSync(),
+                )
+                as List<Object?>;
+        expect(rows, isNotEmpty);
+        for (final row in rows.cast<Map<String, Object?>>()) {
+          expect(
+            row.containsKey('started_at'),
+            isFalse,
+            reason: row['id'] as String?,
+          );
+          expect(
+            row.containsKey('closed_at'),
+            isFalse,
+            reason: row['id'] as String?,
+          );
+        }
+      }
+      final beads = await list('lp-0r1');
+      const ids = ['lp-1st', 'lp-2wk', 'lp-2sc', 'lp-2st'];
+      expect(logged(), reads('lp-0r1', ids));
+      expect(beads.keys, ids);
+      expect(
+        {
+          for (final MapEntry(:key, :value) in beads.entries)
+            key: (value.status, value.startedAt, value.closedAt),
+        },
+        {
+          'lp-1st': ('closed', '2026-12-17T10:00:00Z', '2026-12-17T10:05:00Z'),
+          'lp-2wk': ('in_progress', '2026-12-17T10:16:00Z', null),
+          'lp-2sc': ('closed', '2026-12-17T10:06:00Z', '2026-12-17T10:20:00Z'),
+          'lp-2st': ('closed', '2026-12-17T10:07:00Z', '2026-12-17T10:15:00Z'),
+        },
+      );
+      expect(beads['lp-2st']!.notes, 'second pass');
+      expect(beads['lp-2st']!.labels, ['spec:2']);
+    });
+
+    test('a bead gc bd show prints no row for fails the list, naming '
+        'it', () async {
+      final dir = Directory('${tmp.path}/si-rvf')..createSync();
+      addTearDown(() => dir.deleteSync(recursive: true));
+      const ids = ['si-4wx', 'si-cif', 'si-cwx', 'si-ky1', 'si-zop'];
+      for (final name in [
+        'deps-si-rvf',
+        for (final status in ['open', 'in_progress', 'blocked', 'closed'])
+          'ready-si-rvf-$status',
+        for (final id in ids)
+          if (id != 'si-cwx') id,
+      ]) {
+        File('$runs/$name.json').copySync('${dir.path}/$name.json');
+      }
+      await expectLater(
+        list('si-rvf', dir.path),
+        throwsA(
+          isA<GcTransportException>()
+              .having(
+                (e) => e.message,
+                'message',
+                'gc bd show printed no row for si-cwx',
+              )
+              .having((e) => e.exitCode, 'exitCode', 0),
+        ),
+      );
+      expect(logged(), reads('si-rvf', ids));
     });
 
     test('a read the bash fake fails fails the list, and no read after it '
@@ -311,7 +402,7 @@ void main() {
           ),
         ),
       );
-      expect(logged(), reads('r-1').take(4));
+      expect(logged(), membership('r-1').take(4));
     });
   });
 
@@ -364,7 +455,7 @@ void main() {
 
   test('the in-process fake answers every read but listByRoot as the bash '
       'fake does', () async {
-    // listByRoot is left out: the transport makes five reads, which the
+    // listByRoot is left out: the transport makes six reads, which the
     // bash fake serves from runs/, while FakeGcClient keeps serving
     // list-<root>.json as it did when the transport made one.
     final gc = transport();
