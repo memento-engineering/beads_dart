@@ -269,6 +269,7 @@ final _servicePure = {
   // receipt's problem.
   'BdStoreServer.url', 'BdStoreServer.bdVersion', 'BdStoreServer.interval',
   'BdStoreServer.followsJournal',
+  'BdCli.actor',
   'BdProcessCli.executable', 'BdProcessCli.workspace', 'BdProcessCli.actor',
   'BdProcessCli.bound', 'BdProcessCli.drainBound', 'BdProcessCli.environment',
   'BdProcessCli.environmentAllowlist', 'bdExplain', 'bdWriteFailureOf',

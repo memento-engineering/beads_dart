@@ -37,6 +37,17 @@ void _hold(Duration span) {
 }
 
 void main() {
+  test('the CLI answers the actor it passes to bd', () {
+    final process = BdProcessCli(
+      executable: 'bd',
+      workspace: '/store',
+      actor: 'someone',
+    );
+    final BdCli cli = process;
+    expect(cli.actor, 'someone');
+    expect(process.environment['BEADS_ACTOR'], cli.actor);
+  });
+
   test('a bd that answered while the loop was held past the bound and the '
       'drain is read whole', () async {
     // 200 KB: more than the stdout pipe holds, so bd waits on it until the

@@ -13,6 +13,12 @@ typedef Row = Map<String, Object?>;
 
 /// A scripted bd over an in-memory store.
 final class FakeBd implements BdCli {
+  /// A bd that writes as [actor].
+  FakeBd({this.actor = 'bdp-test'});
+
+  @override
+  final String actor;
+
   /// The rows `bd list --json` prints, in id order.
   final List<Row> rows = [];
 

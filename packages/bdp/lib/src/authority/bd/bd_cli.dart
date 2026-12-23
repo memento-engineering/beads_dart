@@ -8,6 +8,10 @@ import 'package:meta/meta.dart';
 /// The bd CLI as the bd authority runs it: one call, its argv, what it
 /// printed.
 abstract interface class BdCli {
+  /// Who bd records its writes as: the only actor the bd authority claims a
+  /// bead for, and the only one whose claim it releases.
+  String get actor;
+
   /// Runs `bd` with [arguments] and answers what it printed, whatever it
   /// exited with.
   @effect
@@ -155,6 +159,7 @@ final class BdProcessCli implements BdCli {
   final String workspace;
 
   /// Who bd records the writes as.
+  @override
   final String actor;
 
   /// How long one call may run before it is drained.
