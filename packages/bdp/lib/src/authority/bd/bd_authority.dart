@@ -67,6 +67,18 @@ import 'bd_writes.dart';
 /// after it, every [confirmInterval] until the store holds every field the
 /// write authored or [within] elapses. Reads and writes share one queue, so
 /// no poll runs between a write's read before it and its read-back.
+///
+/// **Leases.** A claim carries a lease its holder must move forward. Two
+/// methods beside the Scope's own serve a host in the same process:
+/// [renewClaim] is `bd heartbeat`, for the claim of the CLI's own actor, and
+/// [reclaimLapsed] is `bd reclaim`, for the lapsed claims of the holders its
+/// caller names. Neither is a BDP operation, because a lease is no property
+/// of a bead and no read serves it. A renewal changes nothing served. A
+/// take-back opens each bead it takes back and takes its assignee off,
+/// outside the Scope's mutations and with no receipt. The release patch gives
+/// back only the actor's own claim; [reclaimLapsed] alone gives back
+/// another's, and only once bd finds its lease lapsed. Both share the queue
+/// of the reads and writes.
 final class BdScopeAuthority
     with AuthorityLocalScope
     implements AuthorityScope {
@@ -87,7 +99,8 @@ final class BdScopeAuthority
   /// until [close]. Every bd call the authority makes is the `config get
   /// events-journal` read of that setting, an `events tail` read of the
   /// journal, a whole read's list, its control query when the list is
-  /// empty, or a write's calls; it never runs `bd version`.
+  /// empty, a write's calls, the one `heartbeat` of a [renewClaim], or the
+  /// one `reclaim` of a [reclaimLapsed]; it never runs `bd version`.
   ///
   /// A first read that cannot be taken leaves the Scope unavailable until a
   /// later one is. Throws an [ArgumentError] when [scope] is not a canonical

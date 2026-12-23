@@ -9,7 +9,9 @@ import 'package:meta/meta.dart';
 /// printed.
 abstract interface class BdCli {
   /// Who bd records its writes as: the only actor the bd authority claims a
-  /// bead for, and the only one whose claim it releases.
+  /// bead for, whose claim its `renewClaim` renews and whose claim its
+  /// release patch gives back. The claims its `reclaimLapsed` takes back are
+  /// those of the holders its caller names.
   String get actor;
 
   /// Runs `bd` with [arguments] and answers what it printed, whatever it
