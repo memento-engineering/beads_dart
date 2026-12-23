@@ -486,10 +486,12 @@ update"; a status call and every ship follow it:
 A claim and a release are each bd's one atomic call, so of two actors that
 claim one bead one holds it, and a late release never takes a later holder's
 claim. A claim of a bead another holds, and a release of one, are bd's own
-refusal (`rejected`), and no call follows a refused one. The actor is
-`BdCli.actor`, who bd records the writes as; `serve_bd` takes it from
-`--actor`. A patch that sets `assignee` to anybody else is the update and the
-status call above.
+refusal (`rejected`), and no call follows a refused one. bd claims only an
+open bead or repeats a claim in progress for its holder; it refuses a claim
+from any other status, such as `blocked` or `closed`, the same way, even when
+the actor already holds the bead. The actor is `BdCli.actor`, who bd records
+the writes as; `serve_bd` takes it from `--actor`. A patch that sets
+`assignee` to anybody else is the update and the status call above.
 
 The guarded text update is conditional by the whole read before it: a bead
 that moved since the revision the client observed is `revision-mismatch`, and
