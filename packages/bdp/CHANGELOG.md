@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.9
 
 - The bd authority renews its actor's claim, and takes back lapsed claims
   (bdd-gno,
