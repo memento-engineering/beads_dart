@@ -149,6 +149,7 @@ void main() {
 
   test(
     'a writer killed mid-sequence loses no acknowledged group',
+    timeout: const Timeout(Duration(minutes: 2)),
     () async {
       final setup = open();
       installWorkTypes(setup);
@@ -198,7 +199,6 @@ void main() {
       expect(next.json['effectPosition'], 'p${head + 1}');
       reopened.close();
     },
-    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   test('writers released together by a barrier, behind a held write lock, '

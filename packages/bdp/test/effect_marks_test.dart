@@ -442,9 +442,10 @@ void main() {
 
   test('every public member of ScopeAuthority, inherited ones included, is '
       'reviewed: an effect or a read', () {
+    final classified = {..._effects, ..._reads};
     expect(
       authority.keys.toSet(),
-      {..._effects, ..._reads},
+      classified,
       reason: 'a member added to the authority is classified here',
     );
   });
