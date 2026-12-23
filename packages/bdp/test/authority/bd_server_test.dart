@@ -33,29 +33,25 @@ void main() {
     await journaled?.delete();
   });
 
-  test('the program compiles with dart compile exe, prints its usage for '
+  test('the program builds with dart build cli, prints its usage for '
       '--help, and exits 64 with it on an unknown flag', () async {
     final out = await Directory.systemTemp.createTemp('serve-bd-');
     addTearDown(() => out.delete(recursive: true));
     final package = File.fromUri(
       Isolate.resolvePackageUriSync(Uri.parse('package:bdp/bd.dart'))!,
     ).parent.parent;
-    final binary = '${out.path}/serve_bd';
-    // From the workspace root, as the release command runs it: from the
-    // package, `dart compile` refuses a package whose dependencies carry
-    // build hooks.
-    final compiled = await Process.run(Platform.resolvedExecutable, [
-      'compile',
-      'exe',
-      '${package.path}/bin/serve_bd.dart',
-      '-o',
-      binary,
-    ], workingDirectory: package.parent.parent.path);
-    expect(
-      compiled.exitCode,
-      0,
-      reason: '${compiled.stdout}${compiled.stderr}',
-    );
+    // Built from the package, as the README's command runs: Dart 3.14 refuses
+    // the older compile command for a package whose dependencies carry build
+    // hooks, as sqlite3 does.
+    final built = await Process.run(Platform.resolvedExecutable, [
+      'build',
+      'cli',
+      '--target=bin/serve_bd.dart',
+      '--output=${out.path}',
+    ], workingDirectory: package.path);
+    expect(built.exitCode, 0, reason: '${built.stdout}${built.stderr}');
+    // Run in place, so that it finds bundle/lib beside it.
+    final binary = '${out.path}/bundle/bin/serve_bd';
     final help = await Process.run(binary, ['--help']);
     expect(help.exitCode, 0);
     expect(

@@ -1,7 +1,12 @@
 # Changelog
 
-## 0.1.0-dev.9
+## Unreleased
 
+- `serve_bd` is built with `dart build cli` (bdd-wv6), run from
+  `packages/bdp` as the README gives it: Dart 3.14 refuses the earlier
+  command, because sqlite3 carries build hooks. The program finds the SQLite
+  library beside it, so `bundle/bin` and `bundle/lib` are moved together.
+  `package:bdp` itself is unchanged.
 - The bd authority claims a bead for its actor, and gives its own claim back
   (bdd-bgx,
   `the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call`,

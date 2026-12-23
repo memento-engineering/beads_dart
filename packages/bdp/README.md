@@ -577,8 +577,11 @@ problem names one.
 
 ### The program
 
-`dart compile exe packages/bdp/bin/serve_bd.dart -o build/bdp/serve_bd`, run
-from the workspace root into a directory that exists, builds the server:
+`dart build cli --target=bin/serve_bd.dart --output=<directory>`, run from
+`packages/bdp`, builds the server at `<directory>/bundle/bin/serve_bd`, with
+the SQLite library its build hooks provide in `<directory>/bundle/lib`.
+`bundle/bin` and `bundle/lib` are moved together, since the program finds the
+library beside it. The server's command line:
 
 ```
 Usage: serve_bd --store=<directory> [--port=<n>] [--scope=<url>] [--actor=<name>] [--interval-ms=<n>] [--bd=<executable>]
