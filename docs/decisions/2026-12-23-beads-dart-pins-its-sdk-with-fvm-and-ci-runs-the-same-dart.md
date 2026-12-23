@@ -14,7 +14,8 @@ register:
   obsoletes: []
   updates: []
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - beads-dart-runs-on-flutter-3-50-3-and-its-dart-3-14-3
   bead: "bdd-xgl"
   legacy-id: null
 ---
