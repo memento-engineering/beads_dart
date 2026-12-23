@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-09
 decision-makers:
   - "Nico Spencer"
@@ -23,7 +23,7 @@ register:
 
 # The bd authority writes a provides label through bd ship, since bd reserves the prefix
 
-Drafted by the builder seat for bdd-h12; it is owed the owner's ratification.
+Drafted by the builder seat for bdd-h12; the owner accepted it on 2026-12-23.
 
 ## Context and Problem Statement
 
