@@ -1091,15 +1091,23 @@ void _writes({required bool journal}) {
   });
 
   group('leases over bd', () {
-    /// Ages the lease of the claim of [id] by the test's own hand: bd's lease
-    /// lasts five minutes and no flag shortens it. The authority itself never
-    /// touches bd's tables.
-    Future<void> lapse(String id) async {
+    /// Ages the lease of the claim of [id] by the test's own hand, to have
+    /// lapsed [ago] or, when null, in the year 2000: bd's lease lasts five
+    /// minutes and no flag shortens it. The authority itself never touches
+    /// bd's tables.
+    Future<void> lapse(String id, {Duration? ago}) async {
+      final at = ago == null
+          ? '2000-01-01 00:00:00'
+          : DateTime.now()
+                .toUtc()
+                .subtract(ago)
+                .toIso8601String()
+                .substring(0, 19)
+                .replaceFirst('T', ' ');
       final answer = await human(store!, [
         'sql',
         '--json',
-        "UPDATE leases SET lease_expires_at = '2000-01-01 00:00:00' "
-            "WHERE issue_id = '$id'",
+        "UPDATE leases SET lease_expires_at = '$at' WHERE issue_id = '$id'",
       ]);
       expect((answer! as Json)['rows_affected'], 1, reason: '$answer');
     }
@@ -1173,9 +1181,11 @@ void _writes({required bool journal}) {
       if (station == null) return;
       final lapsed = await claimed(a, 'lapsed and named');
       final live = await claimed(a, 'live and named');
+      final recent = await claimed(a, 'lapsed by less than the grace');
       final unnamed = await claimed(b, 'lapsed and not named');
       await lapse(lapsed);
       await lapse(unnamed);
+      await lapse(recent, ago: const Duration(minutes: 1));
       expect(
         await station.authority.reclaimLapsed(
           grace: const Duration(minutes: 5),
@@ -1189,11 +1199,24 @@ void _writes({required bool journal}) {
       final row = await humanRow(lapsed);
       expect(row['status'], 'open');
       expect(row['assignee'] ?? '', isEmpty);
-      for (final (id, holder) in [(live, 'lapsed-a'), (unnamed, 'lapsed-b')]) {
+      for (final (id, holder) in [
+        (live, 'lapsed-a'),
+        (recent, 'lapsed-a'),
+        (unnamed, 'lapsed-b'),
+      ]) {
         final left = await humanRow(id);
-        expect(left['status'], 'in_progress', reason: holder);
-        expect(left['assignee'], holder);
+        expect(left['status'], 'in_progress', reason: id);
+        expect(left['assignee'], holder, reason: id);
       }
+
+      // Its lease had lapsed all the same: only the grace kept the claim.
+      expect(
+        await station.authority.reclaimLapsed(
+          grace: Duration.zero,
+          holders: {'lapsed-a'},
+        ),
+        reclaimed([(id: recent, previousOwner: 'lapsed-a')]),
+      );
     });
   });
 }

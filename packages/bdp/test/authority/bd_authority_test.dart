@@ -2899,6 +2899,30 @@ void main() {
         ], unread: contains('closed')),
       );
       await closed;
+
+      // This one last read the bead as open, so a renewal judged by that
+      // read, now that the close lets no other be taken, would be lost.
+      put('t-1', 'open');
+      bd.intercept = null;
+      final renewing = await _open(bd);
+      put('t-1', 'in_progress', 'station-b');
+      late final Future<void> ended;
+      bd.intercept = (arguments) {
+        if (arguments.first == 'heartbeat') ended = renewing.close();
+        return null;
+      };
+      final lists = bd.lists;
+      expect(
+        await renewing.renewClaim('t-1'),
+        failed(
+          allOf(
+            contains('issue already claimed by station-b'),
+            contains('the authority is closed'),
+          ),
+        ),
+      );
+      expect(bd.lists, lists);
+      await ended;
     });
   });
 
