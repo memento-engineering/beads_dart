@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.0-dev.9
+
+- The bd authority claims a bead for its actor, and gives its own claim back
+  (bdd-bgx,
+  `the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call`,
+  accepted): a patch that sets `assignee` to the actor and `status` to
+  `in_progress` is `bd update --claim`, and one that removes `assignee` and
+  sets `status` to `open` is `bd unclaim --if-assignee=<actor>`. Each rides
+  alone and is refused beside another change. An `in_progress` bead with no
+  assignee is put back to `open` under a guard before it is claimed. Before
+  this version the claim's patch was two calls, so two actors that claimed one
+  bead both succeeded, and the release's was refused. Breaking for a class
+  that implements `BdCli`: it must add the member `String get actor`, who bd
+  records its writes as.
+
 ## 0.1.0-dev.8
 
 - A bd call whose bound passes is drained before it is killed (bdd-dpp):
