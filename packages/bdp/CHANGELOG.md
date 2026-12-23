@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `serve_bd` is built with `dart build cli` (bdd-wv6), run from
+  `packages/bdp` as the README gives it: Dart 3.14 refuses the earlier
+  command, because sqlite3 carries build hooks. The program finds the SQLite
+  library beside it, so `bundle/bin` and `bundle/lib` are moved together.
+  `package:bdp` itself is unchanged.
+
 ## 0.1.0-dev.8
 
 - A bd call whose bound passes is drained before it is killed (bdd-dpp):
