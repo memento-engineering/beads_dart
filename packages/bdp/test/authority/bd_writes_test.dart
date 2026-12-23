@@ -1,8 +1,10 @@
-// Writes through the bd authority against a real bd store in proxied-server
-// mode: each is seen both through the Scope and by a human's own bd list,
-// beside what another actor wrote, once over a store whose events journal
-// is off and once over one whose journal is on. Skipped, naming why, where
-// no bd runs or the store's version stamp does not name it.
+// The bd authority's writes. First, how a claim and a release are planned:
+// those tests call the planner alone and run no bd. Then writes against a
+// real bd store in proxied-server mode: each is seen both through the Scope
+// and by a human's own bd list, beside what another actor wrote, once over a
+// store whose events journal is off and once over one whose journal is on.
+// These are skipped, naming why, where no bd runs or the store's version
+// stamp does not name it.
 @Timeout(Duration(minutes: 3))
 library;
 
@@ -12,7 +14,14 @@ import 'dart:io';
 import 'package:bdp/bd.dart';
 import 'package:bdp/bdp.dart';
 import 'package:bdp/src/authority/bd/bd_writes.dart'
-    show bdMetadataFileArgument;
+    show
+        BdUpdatePlan,
+        BdWriteRefused,
+        bdMetadataFileArgument,
+        bdNoWriteTitle,
+        planBdUpdate;
+import 'package:bdp/src/authority/operations.dart'
+    show CanonicalRef, OperationKind, UpdateProperties;
 import 'package:test/test.dart';
 
 import '../support/real_bd.dart';
@@ -29,9 +38,208 @@ final _fileArgument = isA<String>().having(
   isTrue,
 );
 
+/// The change of a claim for [actor], its assignee first.
+List<Json> _claimFor(String actor) => [
+  {'op': 'add', 'path': '/assignee', 'value': actor},
+  {'op': 'replace', 'path': '/status', 'value': 'in_progress'},
+];
+
+/// The change of a release, its assignee first.
+const _release = <Json>[
+  {'op': 'remove', 'path': '/assignee'},
+  {'op': 'replace', 'path': '/status', 'value': 'open'},
+];
+
 void main() {
+  group('a claim or a release, planned', _planned);
   group('journal off', () => _writes(journal: false));
   group('journal on', () => _writes(journal: true));
+}
+
+/// How the planner lowers a claim and a release, no bd run.
+void _planned() {
+  const claim = ['update', '--claim', '--json', '--', 't-1'];
+  const reopen = [
+    'update',
+    '--status=open',
+    '--if-assignee=',
+    '--if-status=in_progress',
+    '--json',
+    '--',
+    't-1',
+  ];
+  const unclaim = ['unclaim', '--if-assignee=station-a', '--json', '--', 't-1'];
+
+  /// The bead `t-1` as a read serves it.
+  Json bead({required String status, String? assignee}) => {
+    'id': 't-1',
+    'title': 'the work',
+    'priority': 2,
+    'status': status,
+    'assignee': ?assignee,
+    'labels': <Object?>[],
+    'metadata': <String, Object?>{},
+  };
+
+  BdUpdatePlan plan(
+    List<Json> change,
+    Json current, {
+    String actor = 'station-a',
+  }) => planBdUpdate(
+    UpdateProperties(
+      0,
+      null,
+      '',
+      kind: OperationKind.updateBeadProperties,
+      subject: const CanonicalRef('${scope}beads/t-1'),
+      change: change,
+      expectedRevision: null,
+      attribution: null,
+    ),
+    't-1',
+    current,
+    actor: actor,
+  );
+
+  Matcher refusedWith(String detail) => throwsA(
+    isA<BdWriteRefused>()
+        .having((it) => it.problem.code, 'code', 'validation-failed')
+        .having((it) => it.problem.title, 'title', bdNoWriteTitle)
+        .having((it) => it.problem.detail, 'detail', contains(detail)),
+  );
+
+  test('a claim is one update --claim, in either order and whoever holds the '
+      'bead', () {
+    for (final current in [
+      bead(status: 'open'),
+      bead(status: 'in_progress', assignee: 'station-a'),
+      bead(status: 'in_progress', assignee: 'station-b'),
+    ]) {
+      for (final change in [
+        _claimFor('station-a'),
+        _claimFor('station-a').reversed.toList(),
+      ]) {
+        final planned = plan(change, current);
+        expect(planned.calls, [claim], reason: '$change over $current');
+        expect(planned.metadata, isNull);
+        expect(
+          planned.differing(bead(status: 'in_progress', assignee: 'station-a')),
+          isEmpty,
+        );
+        expect(
+          planned.differing(bead(status: 'in_progress', assignee: 'station-b')),
+          ['assignee'],
+        );
+        expect(planned.differing(bead(status: 'open')), ['assignee', 'status']);
+      }
+    }
+  });
+
+  test('a claim of an in_progress bead with no assignee is the guarded '
+      'reopen, then the claim', () {
+    for (final current in [
+      bead(status: 'in_progress'),
+      bead(status: 'in_progress', assignee: ''),
+    ]) {
+      expect(plan(_claimFor('station-a'), current).calls, [
+        reopen,
+        claim,
+      ], reason: '$current');
+    }
+  });
+
+  test('a release is unclaim guarded by the actor, whoever the read '
+      'serves', () {
+    for (final holder in ['station-a', 'station-b']) {
+      for (final change in [_release, _release.reversed.toList()]) {
+        final planned = plan(
+          change,
+          bead(status: 'in_progress', assignee: holder),
+        );
+        expect(planned.calls, [unclaim], reason: '$change held by $holder');
+        expect(planned.metadata, isNull);
+        expect(planned.differing(bead(status: 'open')), isEmpty);
+        expect(planned.differing(bead(status: 'open', assignee: '')), isEmpty);
+        expect(
+          planned.differing(bead(status: 'in_progress', assignee: holder)),
+          ['assignee', 'status'],
+        );
+      }
+    }
+  });
+
+  test('either pair beside another change, a release with no assignee and a '
+      'release by no actor are refused', () {
+    final held = bead(status: 'in_progress', assignee: 'station-a');
+    for (final other in <Json>[
+      {'op': 'add', 'path': '/metadata/k', 'value': 'v'},
+      {'op': 'add', 'path': '/labels/-', 'value': 'ready'},
+      {'op': 'replace', 'path': '/priority', 'value': 1},
+      {'op': 'add', 'path': '/description', 'value': 'text'},
+    ]) {
+      for (final pair in [_claimFor('station-a'), _release]) {
+        expect(
+          () => plan([...pair, other], held),
+          refusedWith('rides alone'),
+          reason: '$pair, then $other',
+        );
+        expect(
+          () => plan([other, ...pair], held),
+          refusedWith('rides alone'),
+          reason: '$other, then $pair',
+        );
+      }
+    }
+    for (final unheld in [
+      bead(status: 'in_progress'),
+      bead(status: 'in_progress', assignee: ''),
+    ]) {
+      expect(
+        () => plan(_release, unheld),
+        refusedWith('no assignee to release'),
+        reason: '$unheld',
+      );
+    }
+    expect(
+      () => plan(_release, held, actor: ''),
+      refusedWith('no named actor'),
+    );
+    expect(
+      () => plan(_claimFor(''), bead(status: 'open'), actor: ''),
+      refusedWith('assignee is a non-empty text'),
+    );
+  });
+
+  test('an assignee other than the actor is planned as before', () {
+    expect(plan(_claimFor('station-b'), bead(status: 'open')).calls, [
+      ['update', '--assignee=station-b', '--json', '--', 't-1'],
+      ['update', '--status=in_progress', '--json', '--', 't-1'],
+    ]);
+    expect(
+      plan([
+        {'op': 'add', 'path': '/assignee', 'value': 'station-a'},
+      ], bead(status: 'open')).calls,
+      [
+        ['update', '--assignee=station-a', '--json', '--', 't-1'],
+      ],
+    );
+    final held = bead(status: 'in_progress', assignee: 'station-a');
+    for (final change in <List<Json>>[
+      [
+        {'op': 'remove', 'path': '/assignee'},
+        {'op': 'replace', 'path': '/status', 'value': 'closed'},
+      ],
+      [
+        {'op': 'remove', 'path': '/assignee'},
+      ],
+    ]) {
+      expect(
+        () => plan(change, held),
+        refusedWith('bd cannot remove assignee'),
+        reason: '$change',
+      );
+    }
+  });
 }
 
 /// Every write test, over a store of its own whose events journal is on
