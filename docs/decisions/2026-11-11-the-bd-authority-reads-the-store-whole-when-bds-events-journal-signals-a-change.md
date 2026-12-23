@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-11
 decision-makers:
   - "Nico Spencer"
@@ -21,7 +21,7 @@ register:
 
 # The bd authority reads the store whole when bd's events journal signals a change
 
-Drafted by the builder seat for bdd-cqj; it is owed the owner's ratification.
+Drafted by the builder seat for bdd-cqj; the owner accepted it on 2026-12-23.
 
 ## Context and Problem Statement
 

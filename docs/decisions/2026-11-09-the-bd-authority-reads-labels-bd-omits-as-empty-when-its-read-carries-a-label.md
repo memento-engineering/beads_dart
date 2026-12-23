@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-09
 decision-makers:
   - "Nico Spencer"
@@ -23,7 +23,7 @@ register:
 
 # The bd authority reads labels bd omits as empty whenever its read carries a label
 
-Drafted by the builder seat for bdd-7nl; it is owed the owner's ratification.
+Drafted by the builder seat for bdd-7nl; the owner accepted it on 2026-12-23.
 
 ## Context and Problem Statement
 
