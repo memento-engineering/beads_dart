@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The bd authority renews its actor's claim, and takes back lapsed claims
+  (bdd-gno,
+  `the-bd-authority-renews-its-claim-and-takes-back-lapsed-claims-of-named-holders`,
+  accepted): `renewClaim` (`bd heartbeat`) moves the lease of the actor's
+  claim forward and answers renewed, lost or failed, and `reclaimLapsed`
+  (`bd reclaim`) takes back the lapsed claims of the holders it is given and
+  answers what was taken back, or failed. Both are methods of
+  `BdScopeAuthority`, for a host in the same process, and no BDP operation.
+  Nothing existing changes.
 - The bd authority claims a bead for its actor, and gives its own claim back
   (bdd-bgx,
   `the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call`,
