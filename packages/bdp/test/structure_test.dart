@@ -85,6 +85,20 @@ void main() {
     );
   });
 
+  test('the bd authority takes its actor from its CLI alone', () {
+    String source(String name) =>
+        File('${_package.path}/lib/src/authority/bd/$name').readAsStringSync();
+    expect(source('bd_cli.dart'), contains('String get actor;'));
+    final authority = source('bd_authority.dart');
+    expect(authority, contains('actor: _bd.actor'));
+    final parameters = RegExp(
+      r'static Future<BdScopeAuthority> open\(\{(.*?)\}\) async',
+      dotAll: true,
+    ).firstMatch(authority)!.group(1)!;
+    expect(parameters, contains('required BdCli bd'));
+    expect(parameters, isNot(contains('actor')));
+  });
+
   test('no file under lib/ or bin/ runs a process synchronously', () {
     final offenders = [
       for (final file in [..._dartFiles('lib'), ..._dartFiles('bin')])

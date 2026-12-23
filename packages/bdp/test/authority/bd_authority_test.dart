@@ -2382,6 +2382,195 @@ void main() {
     });
   });
 
+  group('the bd authority claims and releases', () {
+    const claim = ['update', '--claim', '--json', '--', 't-1'];
+    const unclaim = [
+      'unclaim',
+      '--if-assignee=station-a',
+      '--json',
+      '--',
+      't-1',
+    ];
+    const claiming = <Json>[
+      {'op': 'add', 'path': '/assignee', 'value': 'station-a'},
+      {'op': 'replace', 'path': '/status', 'value': 'in_progress'},
+    ];
+    const releasing = <Json>[
+      {'op': 'remove', 'path': '/assignee'},
+      {'op': 'replace', 'path': '/status', 'value': 'open'},
+    ];
+    late FakeBd bd;
+    late BdScopeAuthority authority;
+
+    setUp(() async {
+      bd = FakeBd(actor: 'station-a')..add('t-1');
+      authority = await _open(bd);
+    });
+
+    tearDown(() => authority.close());
+
+    Future<AuthorityReceipt> update(
+      List<Json> change, {
+      required String key,
+      BdScopeAuthority? through,
+    }) => (through ?? authority).mutate('update-bead-properties', {
+      'bead': _bead('t-1'),
+      'change': change,
+    }, idempotencyKey: key);
+
+    /// What the failed [receipt] was, once its schema holds.
+    ({BdWriteFailure kind, String message, String? instance}) failureOf(
+      AuthorityReceipt receipt,
+    ) {
+      expect(receipt.status, 'failed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
+    }
+
+    /// Puts `t-1` in progress, held by [holder] or by nobody.
+    void inProgress([String? holder]) {
+      final row = bd.row('t-1')..['status'] = 'in_progress';
+      if (holder == null) {
+        row.remove('assignee');
+      } else {
+        row['assignee'] = holder;
+      }
+    }
+
+    test("a claim is made for the CLI's actor, confirmed, and repeated by its "
+        'holder', () async {
+      for (final key in ['first', 'again']) {
+        final receipt = await update(claiming, key: key);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expectSchema(receipt.json, 'mutationReceipt');
+        final served =
+            (receipt.results.single['resource']! as Json)['properties']!
+                as Json;
+        expect(served['assignee'], 'station-a');
+        expect(served['status'], 'in_progress');
+      }
+      expect(bd.writes, [claim, claim]);
+      expect(bd.row('t-1')['assignee'], 'station-a');
+      expect(bd.row('t-1')['status'], 'in_progress');
+    });
+
+    test("a claim another holds is rejected in bd's own words and the other's "
+        'claim stands', () async {
+      inProgress('station-b');
+      final failure = failureOf(await update(claiming, key: 'lost'));
+      expect(failure.kind, BdWriteFailure.rejected);
+      expect(
+        failure.message,
+        '1 of 1 issues failed to update: claiming issue: issue already '
+        'claimed by station-b',
+      );
+      expect(bd.writes, [claim]);
+      expect(bd.row('t-1')['assignee'], 'station-b');
+      expect(bd.row('t-1')['status'], 'in_progress');
+    });
+
+    test('no call is made after a refused one', () async {
+      inProgress();
+      bd.intercept = (arguments) => arguments.contains('--if-assignee=')
+          ? BdOutput(
+              exitCode: 13,
+              stderr: jsonEncode({
+                'error': '1 of 1 issues failed to update',
+                'failed': [
+                  {'id': 't-1', 'error': 'precondition failed: injected'},
+                ],
+              }),
+            )
+          : null;
+      final failure = failureOf(await update(claiming, key: 'reopen'));
+      expect(failure.kind, BdWriteFailure.rejected);
+      expect(
+        failure.message,
+        '1 of 1 issues failed to update: precondition failed: injected',
+      );
+      expect(bd.writes, [
+        [
+          'update',
+          '--status=open',
+          '--if-assignee=',
+          '--if-status=in_progress',
+          '--json',
+          '--',
+          't-1',
+        ],
+      ]);
+    });
+
+    test(
+      "a release gives back the actor's claim, and never another's",
+      () async {
+        inProgress('station-a');
+        final released = await update(releasing, key: 'mine');
+        expect(released.status, 'completed', reason: '${released.json}');
+        expectSchema(released.json, 'mutationReceipt');
+        expect(bd.writes, [unclaim]);
+        expect(bd.row('t-1').containsKey('assignee'), isFalse);
+        expect(bd.row('t-1')['status'], 'open');
+
+        inProgress('station-b');
+        await authority.refresh();
+        expect(
+          (await authority.readBead(_bead('t-1'))).properties['assignee'],
+          'station-b',
+        );
+        final before = {...bd.row('t-1')};
+        final failure = failureOf(await update(releasing, key: 'theirs'));
+        expect(failure.kind, BdWriteFailure.rejected);
+        expect(
+          failure.message,
+          'Error unclaiming t-1: assignee mismatch: t-1 is held by '
+          '"station-b", expected "station-a"',
+        );
+        expect(bd.writes, [unclaim, unclaim]);
+        expect(bd.row('t-1'), before);
+      },
+    );
+
+    test('a claim and a release no read shows fail unconfirmed, naming both '
+        'fields', () async {
+      final slow = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        within: const Duration(milliseconds: 30),
+      );
+      addTearDown(slow.close);
+      bd.intercept = (arguments) =>
+          const {'update', 'unclaim'}.contains(arguments.first)
+          ? const BdOutput(exitCode: 0, stdout: '[]')
+          : null;
+      final claimed = failureOf(
+        await update(claiming, key: 'claim', through: slow),
+      );
+      expect(claimed.kind, BdWriteFailure.unconfirmed);
+      expect(claimed.message, contains('assignee, status'));
+
+      inProgress('station-a');
+      final released = failureOf(
+        await update(releasing, key: 'release', through: slow),
+      );
+      expect(released.kind, BdWriteFailure.unconfirmed);
+      expect(released.message, contains('assignee, status'));
+      expect(bd.writes, [claim, unclaim]);
+    });
+
+    test('a claim that carries a test operation is malformed before any bd '
+        'write', () async {
+      await expectLater(
+        update([
+          {'op': 'test', 'path': '/status', 'value': 'open'},
+          ...claiming,
+        ], key: 'tested'),
+        throwsA(_problem('malformed-request')),
+      );
+      expect(bd.writes, isEmpty);
+    });
+  });
+
   group("the bd authority follows bd's events journal", () {
     const interval = Duration(milliseconds: 5);
     const setting = ['config', 'get', 'events-journal', '--json'];

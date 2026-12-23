@@ -141,6 +141,7 @@ final class FakeBd implements BdCli {
       'list' => _list(arguments),
       'create' => _create(arguments),
       'update' => _update(arguments),
+      'unclaim' => _unclaim(arguments),
       'close' => _close(arguments),
       'gate' => _gate(arguments),
       'ship' => _ship(arguments),
@@ -226,6 +227,25 @@ final class FakeBd implements BdCli {
   /// bd's error envelope on stdout, stderr empty.
   static BdOutput _error(String error) =>
       BdOutput(exitCode: 1, stdout: jsonEncode({'error': error}));
+
+  /// How bd's update refuses the bead [id]: stdout empty, and on stderr a
+  /// line for a person and then the envelope naming [error].
+  static BdOutput _refusedUpdate(String id, String error, {int exitCode = 1}) =>
+      BdOutput(
+        exitCode: exitCode,
+        stderr:
+            'Error updating $id: $error\n'
+            '${jsonEncode({
+              'error': '1 of 1 issues failed to update',
+              'failed': [
+                {'id': id, 'error': error},
+              ],
+              'schema_version': 1,
+            })}\n',
+      );
+
+  /// Who holds [row], empty when nobody does.
+  static String _holder(Row row) => row['assignee'] as String? ?? '';
 
   static String? _flag(List<String> arguments, String flag) {
     for (final argument in arguments) {
@@ -346,10 +366,39 @@ final class FakeBd implements BdCli {
   /// anything changes. `--metadata=@<file>` merges the JSON object the file
   /// holds over the row's metadata, one top-level key at a time, and bd
   /// refuses it beside `--set-metadata=` or `--unset-metadata=`.
+  /// `--if-assignee=` and `--if-status=` guard the update, and `--claim` is
+  /// [_claim].
   BdOutput _update(List<String> arguments) {
     final id = _subject(arguments);
     final found = rows.where((row) => row['id'] == id).firstOrNull;
     if (found == null) return _error('issue not found: $id');
+    final ifAssignee = _flag(arguments, 'if-assignee');
+    final ifStatus = _flag(arguments, 'if-status');
+    if (arguments.contains('--claim')) {
+      if (ifAssignee != null || ifStatus != null) {
+        return _error(
+          'cannot combine --if-assignee/--if-status with --claim (--claim is '
+          'already an atomic compare-and-set)',
+        );
+      }
+      return _claim(found);
+    }
+    if (ifAssignee != null && ifAssignee != _holder(found)) {
+      return _refusedUpdate(
+        id!,
+        'precondition failed: assignee mismatch: $id is held by '
+        '"${_holder(found)}", expected "$ifAssignee"',
+        exitCode: 13,
+      );
+    }
+    if (ifStatus != null && ifStatus != found['status']) {
+      return _refusedUpdate(
+        id!,
+        'precondition failed: status mismatch: $id has status '
+        '"${found['status']}", expected "$ifStatus"',
+        exitCode: 13,
+      );
+    }
     final files = [
       for (final argument in arguments)
         if (argument.startsWith('--metadata=@'))
@@ -433,6 +482,68 @@ final class FakeBd implements BdCli {
         found['labels'] = labels;
       }
     }
+    _touch(found);
+    return _ok([found]);
+  }
+
+  /// `bd update --claim` of [row] for [actor], as bd 1.3.4 decides it: an
+  /// open bead nobody else holds is claimed, the holder of a bead in progress
+  /// repeats its claim and changes nothing, and every other claim is refused.
+  BdOutput _claim(Row row) {
+    final id = row['id']! as String;
+    final holder = _holder(row);
+    switch (row['status']) {
+      case 'open' when holder.isEmpty || holder == actor:
+        row
+          ..['assignee'] = actor
+          ..['status'] = 'in_progress';
+        _touch(row);
+        return _ok([row]);
+      case 'in_progress' when holder.isNotEmpty && holder == actor:
+        return _ok([row]);
+      case 'in_progress' when holder.isNotEmpty:
+        return _refusedUpdate(
+          id,
+          'claiming issue: issue already claimed by $holder',
+        );
+      case 'open':
+        return _refusedUpdate(
+          id,
+          'claiming issue: issue already claimed: already assigned to '
+          '"$holder"',
+        );
+      case final status:
+        return _refusedUpdate(
+          id,
+          'claiming issue: issue not claimable: status $status',
+        );
+    }
+  }
+
+  /// `bd unclaim --if-assignee=<name>`: gives the bead back while that name
+  /// holds it. A refusal is plain text on stderr, under `--json` too.
+  BdOutput _unclaim(List<String> arguments) {
+    final id = _subject(arguments);
+    final found = rows.where((row) => row['id'] == id).firstOrNull;
+    if (found == null) return _error('issue not found: $id');
+    final name = _flag(arguments, 'if-assignee');
+    if (name == null || name.isEmpty) {
+      return _error('--if-assignee requires a non-empty assignee');
+    }
+    BdOutput refused(String why) =>
+        BdOutput(exitCode: 1, stderr: 'Error unclaiming $id: $why\n');
+    if (found['status'] == 'closed') {
+      return refused('cannot unclaim closed issue $id');
+    }
+    if (_holder(found) != name) {
+      return refused(
+        'assignee mismatch: $id is held by "${_holder(found)}", expected '
+        '"$name"',
+      );
+    }
+    found
+      ..remove('assignee')
+      ..['status'] = 'open';
     _touch(found);
     return _ok([found]);
   }
