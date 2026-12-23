@@ -349,6 +349,116 @@ void main() {
     expect(runner.runs, isEmpty);
   });
 
+  group('the PATH of the given environment', () {
+    late Directory tmp;
+    setUp(() => tmp = Directory.systemTemp.createTempSync('gc-path.'));
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    /// Makes the directory [name], holding a script named `uname` that
+    /// prints [word], and answers the directory's path. `uname` is a name
+    /// the caller's PATH holds on macOS and Linux.
+    String directoryOf(String name, String word, {bool executable = true}) {
+      final directory = Directory('${tmp.path}/$name')..createSync();
+      final script = File('${directory.path}/uname')
+        ..writeAsStringSync('#!/bin/sh\necho $word\n');
+      if (executable) {
+        expect(Process.runSync('chmod', ['+x', script.path]).exitCode, 0);
+      }
+      return directory.path;
+    }
+
+    /// Runs `uname` on the caller's PATH, which must hold it, and answers
+    /// what it prints.
+    Future<String> callersUname() async {
+      final result = await processRun('uname', []);
+      expect(result.exitCode, 0, reason: 'the PATH of the caller holds uname');
+      return result.stdout as String;
+    }
+
+    test('processRun runs the executable the given PATH holds, not the one '
+        'of the same name on the PATH of the caller', () async {
+      expect(await callersUname(), isNot('given\n'));
+      final result = await processRun(
+        'uname',
+        [],
+        environment: {'PATH': directoryOf('bin', 'given')},
+      );
+      expect(result.exitCode, 0);
+      expect(result.stdout, 'given\n');
+    });
+
+    test('a name the given PATH does not hold is a transport failure, though '
+        'the PATH of the caller holds it', () async {
+      await callersUname();
+      final empty = Directory('${tmp.path}/empty')..createSync();
+      final gc = SubprocessGcClient(
+        executable: 'uname',
+        environment: {'PATH': empty.path},
+      );
+      await expectLater(
+        gc.showBead('b-1'),
+        throwsA(
+          transport(
+            'gc bd show b-1 could not start: No such file or directory',
+          ),
+        ),
+      );
+      await expectLater(
+        gc.sling(['b-1']),
+        throwsA(
+          transport('gc sling b-1 could not start: No such file or directory'),
+        ),
+      );
+    });
+
+    test('the first executable file wins, and a relative or empty entry is '
+        'read from the working directory', () async {
+      Directory('${tmp.path}/nested/uname').createSync(recursive: true);
+      final path = [
+        '${tmp.path}/nested',
+        directoryOf('plain', 'plain', executable: false),
+        directoryOf('one', 'first'),
+        directoryOf('two', 'second'),
+      ].join(':');
+      final first = await processRun('uname', [], environment: {'PATH': path});
+      expect(first.stdout, 'first\n');
+
+      final bin = directoryOf('bin', 'here');
+      final relative = await processRun(
+        'uname',
+        [],
+        workingDirectory: tmp.path,
+        environment: {'PATH': 'bin'},
+      );
+      expect(relative.stdout, 'here\n');
+      final empty = await processRun(
+        'uname',
+        [],
+        workingDirectory: bin,
+        environment: {'PATH': ''},
+      );
+      expect(empty.stdout, 'here\n');
+    });
+
+    test('a path, or a name with no PATH in the environment, is spawned '
+        'unchanged', () async {
+      final bin = directoryOf('bin', 'given');
+      final empty = Directory('${tmp.path}/empty')..createSync();
+      final path = await processRun(
+        '$bin/uname',
+        [],
+        environment: {'PATH': empty.path},
+      );
+      expect(path.stdout, 'given\n');
+      final name = await processRun(
+        'uname',
+        [],
+        environment: {'GC_CITY': '/city'},
+      );
+      expect(name.stdout, await callersUname());
+    });
+  });
+
   test('updateMetadata refuses an empty map or a bad key and runs nothing', () {
     final runner = Runner();
     final gc = SubprocessGcClient(runner: runner.call);

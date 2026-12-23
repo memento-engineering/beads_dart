@@ -183,7 +183,7 @@ final class SubprocessGcClient implements GcClient {
     final arguments = ['sling', ...args];
     try {
       final process = await Process.start(
-        executable,
+        _resolve(executable, arguments, workingDirectory, environment),
         arguments,
         workingDirectory: workingDirectory,
         environment: environment,
@@ -226,17 +226,53 @@ final class SubprocessGcClient implements GcClient {
 
 /// The [GcRunner] that spawns the process: [Process.run], with its stdout
 /// and stderr decoded as UTF-8. It is how [SubprocessGcClient] runs `gc` by
-/// default, and how the judge's ops run `git`, `gh`, `sh` and `bash`.
+/// default, and how the judge's ops run `git`, `gh`, `sh` and `bash`. A bare
+/// [executable] name is looked up on the PATH of [environment] when that sets
+/// one, else on the caller's; a name that PATH does not hold fails with a
+/// [ProcessException], as a spawn that cannot start does.
 Future<ProcessResult> processRun(
   String executable,
   List<String> arguments, {
   String? workingDirectory,
   Map<String, String>? environment,
-}) => Process.run(
-  executable,
+}) async => Process.run(
+  _resolve(executable, arguments, workingDirectory, environment),
   arguments,
   workingDirectory: workingDirectory,
   environment: environment,
   stdoutEncoding: utf8,
   stderrEncoding: utf8,
 );
+
+/// What to spawn for [executable]: the first executable file of that name on
+/// the PATH of [environment], or [executable] unchanged when it holds a `/`
+/// or [environment] sets no PATH.
+///
+/// Since Dart 3.14 [Process.run] and [Process.start] look a bare name up on
+/// the parent's PATH, not on that of the environment they are given, so it is
+/// looked up here. The caller's PATH is never used in place of a given one: a
+/// name the given PATH does not hold throws the [ProcessException] a failed
+/// spawn throws. A relative or empty entry is read from [workingDirectory],
+/// where the process runs.
+String _resolve(
+  String executable,
+  List<String> arguments,
+  String? workingDirectory,
+  Map<String, String>? environment,
+) {
+  final path = environment?['PATH'];
+  if (path == null || executable.contains('/')) return executable;
+  final base = workingDirectory == null
+      ? Directory.current.path
+      : Directory(workingDirectory).absolute.path;
+  for (final entry in path.split(':')) {
+    final directory = entry.startsWith('/') ? entry : '$base/$entry';
+    final candidate = '$directory/$executable';
+    final stat = FileStat.statSync(candidate);
+    // 0x49 is the three execute bits: owner, group and others.
+    if (stat.type == FileSystemEntityType.file && stat.mode & 0x49 != 0) {
+      return candidate;
+    }
+  }
+  throw ProcessException(executable, arguments, 'No such file or directory', 2);
+}
