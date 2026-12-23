@@ -3,6 +3,7 @@
 // real bd store in proxied-server mode: each is seen both through the Scope
 // and by a human's own bd list, beside what another actor wrote, once over a
 // store whose events journal is off and once over one whose journal is on.
+// Last, the leases of claims over the same stores: a renewal and a take-back.
 // These are skipped, naming why, where no bd runs or the store's version
 // stamp does not name it.
 @Timeout(Duration(minutes: 3))
@@ -1086,6 +1087,136 @@ void _writes({required bool journal}) {
       final row = await humanRow(id);
       expect(row['assignee'], 'station-b');
       expect(row['status'], 'in_progress');
+    });
+  });
+
+  group('leases over bd', () {
+    /// Ages the lease of the claim of [id] by the test's own hand, to have
+    /// lapsed [ago] or, when null, in the year 2000: bd's lease lasts five
+    /// minutes and no flag shortens it. The authority itself never touches
+    /// bd's tables.
+    Future<void> lapse(String id, {Duration? ago}) async {
+      final at = ago == null
+          ? '2000-01-01 00:00:00'
+          : DateTime.now()
+                .toUtc()
+                .subtract(ago)
+                .toIso8601String()
+                .substring(0, 19)
+                .replaceFirst('T', ' ');
+      final answer = await human(store!, [
+        'sql',
+        '--json',
+        "UPDATE leases SET lease_expires_at = '$at' WHERE issue_id = '$id'",
+      ]);
+      expect((answer! as Json)['rows_affected'], 1, reason: '$answer');
+    }
+
+    /// Claims a new bead titled [title] for the actor of [o]; its id.
+    Future<String> claimed(_Opened o, String title) async {
+      final id = await humanCreate(store!, title);
+      await o.authority.refresh();
+      final receipt = await update(
+        o.authority,
+        id,
+        _claimFor(o.bd.actor),
+        key: 'claim-$id',
+      );
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      return id;
+    }
+
+    Matcher lost(String text) => isA<BdClaimLost>().having(
+      (it) => it.message,
+      'message',
+      contains(text),
+    );
+
+    Matcher reclaimed(List<BdLapsedClaim> claims) => isA<BdReclaimed>()
+        .having((it) => it.claims, 'claims', claims)
+        .having((it) => it.unread, 'unread', isNull);
+
+    test('a renewal moves the lease of its holder and is lost for anybody '
+        'else', () async {
+      final a = await open(actor: 'renewer-a');
+      if (a == null) return;
+      final b = await open(actor: 'renewer-b');
+      if (b == null) return;
+      final id = await claimed(a, 'renewed');
+      await lapse(id);
+      expect(await a.authority.renewClaim(id), isA<BdClaimRenewed>());
+      expect(
+        await a.authority.reclaimLapsed(
+          grace: Duration.zero,
+          holders: {'renewer-a'},
+        ),
+        reclaimed([]),
+      );
+      final row = await humanRow(id);
+      expect(row['assignee'], 'renewer-a');
+      expect(row['status'], 'in_progress');
+
+      // Only these words: bd 1.4.2 puts others before them.
+      expect(
+        await b.authority.renewClaim(id),
+        lost('already claimed by renewer-a'),
+      );
+      final unclaimed = await humanCreate(store!, 'unclaimed');
+      expect(await a.authority.renewClaim(unclaimed), lost('not claimable'));
+      final closed = await update(a.authority, id, [
+        {'op': 'replace', 'path': '/status', 'value': 'closed'},
+        {'op': 'add', 'path': '/close_reason', 'value': 'done'},
+      ], key: 'close-renewed');
+      expect(closed.status, 'completed', reason: '${closed.json}');
+      expect(await a.authority.renewClaim(id), lost('not claimable'));
+    });
+
+    test('a take-back takes the lapsed claim of a named holder and leaves '
+        'every other', () async {
+      final a = await open(actor: 'lapsed-a');
+      if (a == null) return;
+      final b = await open(actor: 'lapsed-b');
+      if (b == null) return;
+      final station = await open(actor: 'lapsed-station');
+      if (station == null) return;
+      final lapsed = await claimed(a, 'lapsed and named');
+      final live = await claimed(a, 'live and named');
+      final recent = await claimed(a, 'lapsed by less than the grace');
+      final unnamed = await claimed(b, 'lapsed and not named');
+      await lapse(lapsed);
+      await lapse(unnamed);
+      await lapse(recent, ago: const Duration(minutes: 1));
+      expect(
+        await station.authority.reclaimLapsed(
+          grace: const Duration(minutes: 5),
+          holders: {'lapsed-a'},
+        ),
+        reclaimed([(id: lapsed, previousOwner: 'lapsed-a')]),
+      );
+      final served = (await station.authority.readBead(url(lapsed))).properties;
+      expect(served['status'], 'open');
+      expect(served['assignee'] ?? '', isEmpty);
+      final row = await humanRow(lapsed);
+      expect(row['status'], 'open');
+      expect(row['assignee'] ?? '', isEmpty);
+      for (final (id, holder) in [
+        (live, 'lapsed-a'),
+        (recent, 'lapsed-a'),
+        (unnamed, 'lapsed-b'),
+      ]) {
+        final left = await humanRow(id);
+        expect(left['status'], 'in_progress', reason: id);
+        expect(left['assignee'], holder, reason: id);
+      }
+
+      // Its lease had lapsed all the same: only the grace kept the claim.
+      expect(
+        await station.authority.reclaimLapsed(
+          grace: Duration.zero,
+          holders: {'lapsed-a'},
+        ),
+        reclaimed([(id: recent, previousOwner: 'lapsed-a')]),
+      );
     });
   });
 }

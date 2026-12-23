@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The bd authority renews its actor's claim, and takes back lapsed claims
+  (bdd-gno,
+  `the-bd-authority-renews-its-claim-and-takes-back-lapsed-claims-of-named-holders`,
+  accepted): `renewClaim` (`bd heartbeat`) moves the lease of the actor's
+  claim forward and answers renewed, lost or failed, and `reclaimLapsed`
+  (`bd reclaim`) takes back the lapsed claims of the holders it is given and
+  answers what was taken back, or failed. Both are methods of
+  `BdScopeAuthority`, for a host in the same process, and no BDP operation.
+  Nothing existing changes.
 - The README says which beads bd claims (bdd-rp6). A patch that sets
   `assignee` to the actor and `status` to `in_progress` was an update and a
   status call from any status. As bd's claim (bdd-bgx) it is refused

@@ -577,6 +577,42 @@ own words whole, `moved` past the expected revision with nothing written,
 `failed` for everything else), a message, and the bead's URL when the
 problem names one.
 
+### Leases
+
+A claim in bd carries a lease that its holder must move forward, and that bd
+can take back once it has lapsed. A lease is no property of a bead and no
+read serves it, so its two calls are methods of `BdScopeAuthority`, for a
+host in the same process. They are no BDP operation and are not served over
+HTTP.
+
+| Method | bd call | Answer |
+|---|---|---|
+| `renewClaim(id)` | `bd heartbeat --json -- <id>`, as the CLI's actor | `BdClaimRenewed`; `BdClaimLost`, with bd's own text; or `BdClaimRenewalFailed`, with why |
+| `reclaimLapsed(grace:, holders:)` | `bd reclaim --older-than=<n>s --assignee=<holder> ... --json`, one `--assignee` for each holder | `BdReclaimed`, with each bead's id and previous owner; or `BdReclaimFailed`, with why |
+
+A renewal that succeeds changes nothing served and takes no read. One that bd
+refuses is judged by one whole read, never by bd's text: the claim is lost
+when the read shows the bead gone, not `in_progress` or held by anybody but
+the actor. The renewal failed, and the claim is not known to be lost, when
+the read still shows the actor holding the bead, when the read cannot be
+taken, and when bd did not run.
+
+A take-back takes back only the claims of the holders it is given whose lease
+lapsed at least `grace` ago, which bd alone judges. It changes the `status`
+of each bead to `open` and removes its `assignee`, with no mutation and no
+receipt, and one whole read then serves them before the answer. When that
+read cannot be taken, the answer still names every claim and its `unread`
+says why. `grace` is passed in whole seconds, rounded up. An `ArgumentError`
+refuses, before any call, a negative `grace`, no holders, and a holder that
+is blank or holds a comma, a double quote, a line break or NUL.
+`--any-replica` is never passed. A failed take-back does not say that nothing
+was taken back: the next whole read serves whatever bd did, and a repeated
+call takes back only what is still held and lapsed.
+
+Both wait for the reads and writes queued before them, so a caller renews
+well inside the lease. A closed authority, and one whose actor is empty,
+answers failed to both and runs nothing.
+
 ### The program
 
 `dart build cli --target=bin/serve_bd.dart --output=<directory>`, run from

@@ -1,6 +1,6 @@
 // A bd that answers from memory, for tests that need no bd on the PATH. It
 // keeps rows as `bd list --json` prints them, answers the verbs the bd
-// authority calls, its gate and ship verbs among them, the way bd 1.3
+// authority calls, its gate, ship and lease verbs among them, the way bd 1.3
 // prints them, and records every call. With [FakeBd.journal] on it keeps bd's
 // events journal as bd 1.3.4 does: a row a test edits through `row` journals
 // nothing, as a `bd sql` write would not.
@@ -37,6 +37,10 @@ final class FakeBd implements BdCli {
 
   /// Answers a call before the store does; null passes it on.
   BdOutput? Function(List<String> arguments)? intercept;
+
+  /// The ids of the beads whose claim's lease has lapsed, whatever grace a
+  /// `bd reclaim` asks for.
+  final Set<String> lapsed = {};
 
   var _next = 0;
 
@@ -142,6 +146,8 @@ final class FakeBd implements BdCli {
       'create' => _create(arguments),
       'update' => _update(arguments),
       'unclaim' => _unclaim(arguments),
+      'heartbeat' => _heartbeat(arguments),
+      'reclaim' => _reclaim(arguments),
       'close' => _close(arguments),
       'gate' => _gate(arguments),
       'ship' => _ship(arguments),
@@ -546,6 +552,51 @@ final class FakeBd implements BdCli {
       ..['status'] = 'open';
     _touch(found);
     return _ok([found]);
+  }
+
+  /// `bd heartbeat`, as bd 1.3.4 answers it: the holder of a bead in
+  /// progress renews its lease, which no row shows and no event journals.
+  BdOutput _heartbeat(List<String> arguments) {
+    final id = _subject(arguments);
+    final found = rows.where((row) => row['id'] == id).firstOrNull;
+    if (found == null) return _error('issue $id not found');
+    final holder = _holder(found);
+    if (found['status'] != 'in_progress' || holder.isEmpty) {
+      return _error(
+        'heartbeat $id: issue not claimable: $id status ${found['status']}',
+      );
+    }
+    if (holder != actor) {
+      return _error('heartbeat $id: issue already claimed by $holder');
+    }
+    return _ok({'id': id, 'status': 'heartbeat', 'owner': actor});
+  }
+
+  /// `bd reclaim`, as bd 1.3.4 answers it: opens each [lapsed] bead in
+  /// progress that an `--assignee` holds, or anybody when none is named, and
+  /// prints `reclaimed` as null when there was none.
+  BdOutput _reclaim(List<String> arguments) {
+    final holders = _flags(arguments, 'assignee');
+    final reclaimed = <Row>[];
+    for (final row in rows) {
+      final holder = _holder(row);
+      if (row['status'] != 'in_progress' || !lapsed.contains(row['id'])) {
+        continue;
+      }
+      if (holders.isNotEmpty && !holders.contains(holder)) continue;
+      reclaimed.add({'id': row['id'], 'previous_owner': holder});
+      lapsed.remove(row['id']);
+      row
+        ..remove('assignee')
+        ..['status'] = 'open';
+      _touch(row);
+    }
+    return _ok({
+      'count': reclaimed.length,
+      'reclaimed': reclaimed.isEmpty ? null : reclaimed,
+      'schema_version': 1,
+      'scoped': holders.isNotEmpty,
+    });
   }
 
   BdOutput _close(List<String> arguments) {

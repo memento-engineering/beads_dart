@@ -55,6 +55,23 @@ Set<String> _reachable(List<String> roots) {
   return seen;
 }
 
+/// The doc comment right above [declaration] in [source], as one text: the
+/// unbroken run of `///` lines over the one line that starts with it, past
+/// any annotation, with the slashes gone and white space collapsed.
+String _commentAbove(String source, String declaration) {
+  final lines = [for (final line in source.split('\n')) line.trim()];
+  final at = lines.indexed.where((line) => line.$2.startsWith(declaration));
+  var above = at.single.$1 - 1;
+  while (lines[above].startsWith('@')) {
+    above--;
+  }
+  final comment = <String>[];
+  for (; above >= 0 && lines[above].startsWith('///'); above--) {
+    comment.insert(0, lines[above].substring(3));
+  }
+  return comment.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
 void main() {
   test('no library a client imports from bdp.dart or testing.dart is the bd '
       'library or lies under the bd authority', () {
@@ -97,6 +114,35 @@ void main() {
     ).firstMatch(authority)!.group(1)!;
     expect(parameters, contains('required BdCli bd'));
     expect(parameters, isNot(contains('actor')));
+  });
+
+  test('the comments that say which bd calls the authority makes name its '
+      'lease calls', () {
+    String source(String name) =>
+        File('${_package.path}/lib/src/authority/bd/$name').readAsStringSync();
+    final authority = source('bd_authority.dart');
+    for (final (text, declaration, words) in [
+      (
+        authority,
+        'final class BdScopeAuthority',
+        ['renewClaim', 'reclaimLapsed', 'bd heartbeat', 'bd reclaim'],
+      ),
+      (
+        authority,
+        'static Future<BdScopeAuthority> open(',
+        ['renewClaim', 'reclaimLapsed', '`heartbeat`', '`reclaim`'],
+      ),
+      (
+        source('bd_cli.dart'),
+        'String get actor;',
+        ['renewClaim', 'reclaimLapsed'],
+      ),
+    ]) {
+      final comment = _commentAbove(text, declaration);
+      for (final word in words) {
+        expect(comment, contains(word), reason: declaration);
+      }
+    }
   });
 
   test('no file under lib/ or bin/ runs a process synchronously', () {

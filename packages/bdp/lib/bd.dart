@@ -14,6 +14,16 @@ import 'src/authority/bd/bd_writes.dart';
 export 'package:genesis_foundation/genesis_foundation.dart' show effect;
 
 export 'src/authority/bd/bd_authority.dart' show BdScopeAuthority;
+export 'src/authority/bd/bd_claims.dart'
+    show
+        BdClaimLost,
+        BdClaimRenewal,
+        BdClaimRenewalFailed,
+        BdClaimRenewed,
+        BdLapsedClaim,
+        BdReclaim,
+        BdReclaimFailed,
+        BdReclaimed;
 export 'src/authority/bd/bd_cli.dart'
     show BdCalls, BdCli, BdFailure, BdOutput, BdProcessCli, bdExplain;
 export 'src/authority/bd/bd_rows.dart' show bdListArguments;

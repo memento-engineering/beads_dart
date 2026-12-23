@@ -12,6 +12,7 @@ import '../local.dart';
 import '../operations.dart';
 import '../problem.dart';
 import '../types.dart';
+import 'bd_claims.dart';
 import 'bd_cli.dart';
 import 'bd_rows.dart';
 import 'bd_writes.dart';
@@ -66,6 +67,18 @@ import 'bd_writes.dart';
 /// after it, every [confirmInterval] until the store holds every field the
 /// write authored or [within] elapses. Reads and writes share one queue, so
 /// no poll runs between a write's read before it and its read-back.
+///
+/// **Leases.** A claim carries a lease its holder must move forward. Two
+/// methods beside the Scope's own serve a host in the same process:
+/// [renewClaim] is `bd heartbeat`, for the claim of the CLI's own actor, and
+/// [reclaimLapsed] is `bd reclaim`, for the lapsed claims of the holders its
+/// caller names. Neither is a BDP operation, because a lease is no property
+/// of a bead and no read serves it. A renewal changes nothing served. A
+/// take-back opens each bead it takes back and takes its assignee off,
+/// outside the Scope's mutations and with no receipt. The release patch gives
+/// back only the actor's own claim; [reclaimLapsed] alone gives back
+/// another's, and only once bd finds its lease lapsed. Both share the queue
+/// of the reads and writes.
 final class BdScopeAuthority
     with AuthorityLocalScope
     implements AuthorityScope {
@@ -86,7 +99,8 @@ final class BdScopeAuthority
   /// until [close]. Every bd call the authority makes is the `config get
   /// events-journal` read of that setting, an `events tail` read of the
   /// journal, a whole read's list, its control query when the list is
-  /// empty, or a write's calls; it never runs `bd version`.
+  /// empty, a write's calls, the one `heartbeat` of a [renewClaim], or the
+  /// one `reclaim` of a [reclaimLapsed]; it never runs `bd version`.
   ///
   /// A first read that cannot be taken leaves the Scope unavailable until a
   /// later one is. Throws an [ArgumentError] when [scope] is not a canonical
@@ -261,6 +275,114 @@ final class BdScopeAuthority
   /// queued, and answers once it is applied or refused.
   @effect
   Future<void> refresh() => _serial(_readWhole);
+
+  /// Moves the lease of the actor's claim of the bead [id], a bd id, forward:
+  /// one `bd heartbeat` as [BdCli.actor], and for nobody else.
+  ///
+  /// It answers [BdClaimRenewed] when bd did, and nothing a read serves has
+  /// changed, so no whole read is taken. When bd refuses, the store is read
+  /// whole once, with no retry, and that read tells what the refusal means;
+  /// bd's text never does. It is [BdClaimLost], with bd's own text, when the
+  /// read shows no such bead, or shows it not `in_progress` or assigned to
+  /// anybody but the actor. It is [BdClaimRenewalFailed] when the read still
+  /// shows the actor holding the bead `in_progress`, and when the read cannot
+  /// be taken, since a store that cannot be read does not show that the claim
+  /// is lost. A bd that did not run is [BdClaimRenewalFailed] too, with no
+  /// read after it, and an authority that is closed or runs bd as no named
+  /// actor answers it with no call.
+  ///
+  /// The read's assignee is compared with [BdCli.actor] as exact text, where
+  /// bd takes two spellings that differ only in their separators (`.`, `_`
+  /// and `-`) for one actor. bd renews a claim stored under another such
+  /// spelling, but when it refuses to, for whatever reason, the answer is
+  /// [BdClaimLost] though the actor still holds the bead. So a caller claims
+  /// and renews under one spelling.
+  ///
+  /// The call waits for the polls, reads and write confirmations queued
+  /// before it, so a caller renews well inside the lease. An [id] holding NUL
+  /// is refused by the CLI with an [ArgumentError] before anything runs.
+  @effect
+  Future<BdClaimRenewal> renewClaim(String id) => _serial(() async {
+    if (_noLeaseCall case final why?) return BdClaimRenewalFailed(why);
+    final BdOutput output;
+    try {
+      output = await _bd.run(bdHeartbeatArguments(id));
+    } on BdFailure catch (failure) {
+      return BdClaimRenewalFailed(failure.message);
+    }
+    if (output.exitCode == 0) return const BdClaimRenewed();
+    final refusal = bdExplain(output);
+    if (await _readAfterCall() case final why?) {
+      return BdClaimRenewalFailed(
+        '$refusal; and the store could not be read after it: $why',
+      );
+    }
+    final bead = _served[id];
+    final held =
+        bead?['status'] == 'in_progress' && bead?['assignee'] == _bd.actor;
+    return held ? BdClaimRenewalFailed(refusal) : BdClaimLost(refusal);
+  });
+
+  /// Takes back every claim of [holders] whose lease lapsed at least [grace]
+  /// ago: one `bd reclaim`, which alone judges the lapse. The claims are
+  /// those of the actors the caller names, and need not be [BdCli.actor]'s.
+  ///
+  /// bd opens each bead it takes back and takes its assignee off, in its one
+  /// call and by no mutation of the Scope, so the change leaves no receipt.
+  /// The answer is [BdReclaimed] with each claim, and with none when bd found
+  /// none, whereupon no read is taken. When any was taken back, the store is
+  /// read whole once before the answer, so the authority already serves the
+  /// beads as the store then holds them. When that read cannot be taken, the
+  /// answer still carries every claim, its [BdReclaimed.unread] says why, and
+  /// the authority's reads answer `temporarily-unavailable` until its next
+  /// whole read.
+  ///
+  /// It is [BdReclaimFailed], with no read after it, when bd cannot run or is
+  /// killed, refuses, or prints an answer that cannot be read. That does not
+  /// say that nothing was taken back: the next whole read serves whatever bd
+  /// did, and a repeated call takes back only what is still held and lapsed.
+  /// An authority that is closed or runs bd as no named actor answers it with
+  /// no call.
+  ///
+  /// The [grace] is passed in whole seconds, rounded up. Throws an
+  /// [ArgumentError] before any call when it is negative, when [holders] is
+  /// empty, and when a holder is blank or holds a comma, a double quote, a
+  /// line break or NUL: bd could then take back claims of holders nobody
+  /// named. Like [renewClaim], it waits for whatever is queued before it.
+  @effect
+  Future<BdReclaim> reclaimLapsed({
+    required Duration grace,
+    required Set<String> holders,
+  }) async {
+    final arguments = bdReclaimArguments(grace: grace, holders: holders);
+    return _serial(() async {
+      if (_noLeaseCall case final why?) return BdReclaimFailed(why);
+      final List<BdLapsedClaim> claims;
+      try {
+        claims = bdReclaimedOf(await _bd.json(arguments));
+      } on BdFailure catch (failure) {
+        return BdReclaimFailed(failure.message);
+      } on FormatException catch (unreadable) {
+        return BdReclaimFailed(unreadable.message);
+      }
+      if (claims.isEmpty) return BdReclaimed(claims);
+      return BdReclaimed(claims, unread: await _readAfterCall());
+    });
+  }
+
+  /// Why no lease call can be made, or null when one can.
+  String? get _noLeaseCall => _closed
+      ? 'the authority is closed'
+      : _bd.actor.isEmpty
+      ? 'the authority runs bd as no named actor'
+      : null;
+
+  /// Takes one whole read; answers why it could not be taken, or null.
+  @effect
+  Future<String?> _readAfterCall() async {
+    await _readWhole();
+    return _closed ? 'the authority is closed' : _unavailable;
+  }
 
   /// Stops reading the store, waits for the read or write in flight, then
   /// ends every live [watch] stream and drops the projection.

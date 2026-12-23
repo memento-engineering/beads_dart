@@ -2571,6 +2571,361 @@ void main() {
     });
   });
 
+  group('the bd authority renews and takes back claims', () {
+    late FakeBd bd;
+    late BdScopeAuthority authority;
+
+    setUp(() async {
+      bd = FakeBd(actor: 'station-a')..add('t-1');
+      authority = await _open(bd);
+    });
+
+    tearDown(() => authority.close());
+
+    /// Puts [id] in [status], held by [holder] or by nobody.
+    void put(String id, String status, [String? holder]) {
+      final row = bd.row(id)..['status'] = status;
+      if (holder == null) {
+        row.remove('assignee');
+      } else {
+        row['assignee'] = holder;
+      }
+    }
+
+    BdOutput refusal(String error) =>
+        BdOutput(exitCode: 1, stdout: jsonEncode({'error': error}));
+
+    Matcher lost(Object? message) =>
+        isA<BdClaimLost>().having((it) => it.message, 'message', message);
+
+    Matcher failed(Object? message) => isA<BdClaimRenewalFailed>().having(
+      (it) => it.message,
+      'message',
+      message,
+    );
+
+    test(
+      'a renewal by the holder is one heartbeat and no whole read',
+      () async {
+        put('t-1', 'in_progress', 'station-a');
+        final calls = bd.calls.length;
+        final lists = bd.lists;
+        expect(await authority.renewClaim('t-1'), isA<BdClaimRenewed>());
+        expect(bd.calls.skip(calls), [
+          ['heartbeat', '--json', '--', 't-1'],
+        ]);
+        expect(bd.lists, lists);
+      },
+    );
+
+    test('a refused renewal is lost when the one whole read after it shows the '
+        'claim gone', () async {
+      for (final id in ['t-2', 't-3', 't-4', 't-5']) {
+        bd.add(id);
+      }
+      await authority.refresh();
+      put('t-1', 'in_progress', 'station-b');
+      put('t-3', 'in_progress');
+      put('t-4', 'closed', 'station-a');
+      bd.remove('t-5');
+      for (final (id, text) in [
+        ('t-1', 'heartbeat t-1: issue already claimed by station-b'),
+        ('t-2', 'heartbeat t-2: issue not claimable: t-2 status open'),
+        ('t-3', 'heartbeat t-3: issue not claimable: t-3 status in_progress'),
+        ('t-4', 'heartbeat t-4: issue not claimable: t-4 status closed'),
+        ('t-5', 'issue t-5 not found'),
+      ]) {
+        final lists = bd.lists;
+        expect(await authority.renewClaim(id), lost(text), reason: id);
+        expect(bd.lists, lists + 1, reason: id);
+        if (id == 't-1') {
+          expect(
+            (await authority.readBead(_bead(id))).properties['assignee'],
+            'station-b',
+          );
+        }
+      }
+    });
+
+    test(
+      'a renewal is failed when bd cannot run and no read follows',
+      () async {
+        put('t-1', 'in_progress', 'station-a');
+        bd.intercept = (arguments) => arguments.first == 'heartbeat'
+            ? throw const BdFailure('heartbeat', 'gone')
+            : null;
+        final lists = bd.lists;
+        expect(await authority.renewClaim('t-1'), failed('gone'));
+        expect(bd.calls.last.first, 'heartbeat');
+        expect(bd.lists, lists);
+      },
+    );
+
+    test('a refused renewal is failed while the store still shows the actor '
+        'holding the bead', () async {
+      put('t-1', 'in_progress', 'station-a');
+      bd.intercept = (arguments) =>
+          arguments.first == 'heartbeat' ? refusal('database is locked') : null;
+      final lists = bd.lists;
+      expect(await authority.renewClaim('t-1'), failed('database is locked'));
+      expect(bd.lists, lists + 1);
+    });
+
+    test('a refused renewal is failed when the read after it cannot be '
+        'taken', () async {
+      put('t-1', 'in_progress', 'station-b');
+      bd.intercept = (arguments) =>
+          arguments.first == 'list' ? refusal('down') : null;
+      final lists = bd.lists;
+      expect(
+        await authority.renewClaim('t-1'),
+        failed(
+          allOf(
+            contains('issue already claimed by station-b'),
+            contains('down'),
+          ),
+        ),
+      );
+      expect(bd.lists, lists + 1);
+    });
+
+    const grace = Duration(minutes: 5);
+
+    Matcher reclaimed(List<BdLapsedClaim> claims, {Object? unread}) =>
+        isA<BdReclaimed>()
+            .having((it) => it.claims, 'claims', claims)
+            .having((it) => it.unread, 'unread', unread);
+
+    Matcher reclaimFailed(Object? message) =>
+        isA<BdReclaimFailed>().having((it) => it.message, 'message', message);
+
+    test('a take-back passes the grace in whole seconds rounded up and each '
+        'holder', () async {
+      for (final (asked, passed) in const [
+        (Duration.zero, '0s'),
+        (Duration(microseconds: 1), '1s'),
+        (Duration(milliseconds: 1500), '2s'),
+        (Duration(minutes: 10), '600s'),
+      ]) {
+        await authority.reclaimLapsed(
+          grace: asked,
+          holders: {'station-b', 'station-c'},
+        );
+        expect(bd.calls.last, [
+          'reclaim',
+          '--older-than=$passed',
+          '--assignee=station-b',
+          '--assignee=station-c',
+          '--json',
+        ]);
+      }
+      for (final call in bd.calls) {
+        expect(call, everyElement(isNot(startsWith('--any-replica'))));
+      }
+    });
+
+    test('a take-back of nothing is answered with no claims and no '
+        'read', () async {
+      final lists = bd.lists;
+      expect(
+        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        reclaimed([]),
+      );
+      bd.intercept = (arguments) => arguments.first == 'reclaim'
+          ? BdOutput(
+              exitCode: 0,
+              stdout: jsonEncode({'count': 0, 'reclaimed': <Object?>[]}),
+            )
+          : null;
+      expect(
+        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        reclaimed([]),
+      );
+      expect(bd.lists, lists);
+    });
+
+    test('a take-back with no usable holder or a negative grace throws before '
+        'any call', () async {
+      final calls = bd.calls.length;
+      for (final holders in <Set<String>>[
+        {},
+        {'station-b', ''},
+        {'  '},
+        {'station-b,station-c'},
+        {'station"b'},
+        {'station-b\r'},
+        {'station-b\nstation-c'},
+        {'station-b\u0000'},
+      ]) {
+        await expectLater(
+          authority.reclaimLapsed(grace: grace, holders: holders),
+          throwsArgumentError,
+          reason: '$holders',
+        );
+      }
+      await expectLater(
+        authority.reclaimLapsed(
+          grace: const Duration(seconds: -1),
+          holders: {'station-b'},
+        ),
+        throwsArgumentError,
+      );
+      expect(bd.calls, hasLength(calls));
+    });
+
+    test('a take-back bd cannot make or answers unreadably is failed with why '
+        'and no read', () async {
+      BdOutput printed(String text) => BdOutput(exitCode: 0, stdout: text);
+      final lists = bd.lists;
+      for (final (answer, message) in <(BdOutput Function(), Object)>[
+        (() => throw const BdFailure('reclaim', 'gone'), 'gone'),
+        (() => refusal('database is locked'), 'database is locked'),
+        (() => printed('Reclaimed 1 issue'), isNotEmpty),
+        (() => printed(''), isNotEmpty),
+        (() => printed('[]'), isNotEmpty),
+        (() => printed('{"count":0}'), isNotEmpty),
+        (() => printed('{"reclaimed":"t-1"}'), isNotEmpty),
+        (() => printed('{"reclaimed":[{"id":"t-1"}]}'), isNotEmpty),
+        (
+          () => printed('{"reclaimed":[{"id":1,"previous_owner":"b"}]}'),
+          isNotEmpty,
+        ),
+      ]) {
+        bd.intercept = (arguments) =>
+            arguments.first == 'reclaim' ? answer() : null;
+        expect(
+          await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+          reclaimFailed(message),
+        );
+        expect(bd.calls.last.first, 'reclaim');
+      }
+      expect(bd.lists, lists);
+    });
+
+    test('a take-back is served by the time it answers', () async {
+      put('t-1', 'in_progress', 'station-b');
+      await authority.refresh();
+      bd.lapsed.add('t-1');
+      final lists = bd.lists;
+      expect(
+        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        reclaimed([(id: 't-1', previousOwner: 'station-b')]),
+      );
+      expect(bd.lists, lists + 1);
+      final served = (await authority.readBead(_bead('t-1'))).properties;
+      expect(served['status'], 'open');
+      expect(served, isNot(contains('assignee')));
+      expect(bd.lists, lists + 1);
+    });
+
+    test('a take-back outlives the read that fails after it', () async {
+      put('t-1', 'in_progress', 'station-b');
+      await authority.refresh();
+      bd
+        ..lapsed.add('t-1')
+        ..intercept = (arguments) =>
+            arguments.first == 'list' ? refusal('down') : null;
+      expect(
+        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        reclaimed([
+          (id: 't-1', previousOwner: 'station-b'),
+        ], unread: contains('down')),
+      );
+      expect(
+        () => authority.resource(_bead('t-1')),
+        throwsA(_problem('temporarily-unavailable')),
+      );
+      bd.intercept = null;
+      await authority.refresh();
+      final served = (await authority.readBead(_bead('t-1'))).properties;
+      expect(served['status'], 'open');
+      expect(served, isNot(contains('assignee')));
+    });
+
+    test('lease calls wait for the write queued before them', () async {
+      final calls = bd.calls.length;
+      final claim = authority.mutate('update-bead-properties', {
+        'bead': _bead('t-1'),
+        'change': [
+          {'op': 'add', 'path': '/assignee', 'value': 'station-a'},
+          {'op': 'replace', 'path': '/status', 'value': 'in_progress'},
+        ],
+      }, idempotencyKey: 'claim');
+      final renewal = authority.renewClaim('t-1');
+      final takeBack = authority.reclaimLapsed(
+        grace: grace,
+        holders: {'station-b'},
+      );
+      expect((await claim).status, 'completed');
+      expect(await renewal, isA<BdClaimRenewed>());
+      expect(await takeBack, reclaimed([]));
+      expect(
+        [for (final call in bd.calls.skip(calls)) call.first],
+        ['list', 'update', 'list', 'heartbeat', 'reclaim'],
+      );
+    });
+
+    test('a closed authority and one with no named actor make no lease '
+        'call', () async {
+      final nobody = FakeBd(actor: '')..add('t-1');
+      final unnamed = await _open(nobody);
+      addTearDown(unnamed.close);
+      await authority.close();
+      for (final (cli, over, why) in [
+        (bd, authority, 'closed'),
+        (nobody, unnamed, 'no named actor'),
+      ]) {
+        final calls = cli.calls.length;
+        expect(await over.renewClaim('t-1'), failed(contains(why)));
+        expect(
+          await over.reclaimLapsed(grace: grace, holders: {'station-b'}),
+          reclaimFailed(contains(why)),
+        );
+        expect(cli.calls, hasLength(calls));
+      }
+
+      final closing = await _open(bd);
+      put('t-1', 'in_progress', 'station-b');
+      bd.lapsed.add('t-1');
+      late final Future<void> closed;
+      bd.intercept = (arguments) {
+        if (arguments.first == 'reclaim') closed = closing.close();
+        return null;
+      };
+      expect(
+        await closing.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        reclaimed([
+          (id: 't-1', previousOwner: 'station-b'),
+        ], unread: contains('closed')),
+      );
+      await closed;
+
+      // This one last read the bead as open, so a renewal judged by that
+      // read, now that the close lets no other be taken, would be lost.
+      put('t-1', 'open');
+      bd.intercept = null;
+      final renewing = await _open(bd);
+      put('t-1', 'in_progress', 'station-b');
+      late final Future<void> ended;
+      bd.intercept = (arguments) {
+        if (arguments.first == 'heartbeat') ended = renewing.close();
+        return null;
+      };
+      final lists = bd.lists;
+      expect(
+        await renewing.renewClaim('t-1'),
+        failed(
+          allOf(
+            contains('issue already claimed by station-b'),
+            contains('the authority is closed'),
+          ),
+        ),
+      );
+      expect(bd.lists, lists);
+      await ended;
+    });
+  });
+
   group("the bd authority follows bd's events journal", () {
     const interval = Duration(milliseconds: 5);
     const setting = ['config', 'get', 'events-journal', '--json'];
