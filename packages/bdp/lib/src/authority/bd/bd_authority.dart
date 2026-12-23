@@ -291,6 +291,13 @@ final class BdScopeAuthority
   /// read after it, and an authority that is closed or runs bd as no named
   /// actor answers it with no call.
   ///
+  /// The read's assignee is compared with [BdCli.actor] as exact text, where
+  /// bd takes two spellings that differ only in their separators (`.`, `_`
+  /// and `-`) for one actor. bd renews a claim stored under another such
+  /// spelling, but when it refuses to, for whatever reason, the answer is
+  /// [BdClaimLost] though the actor still holds the bead. So a caller claims
+  /// and renews under one spelling.
+  ///
   /// The call waits for the polls, reads and write confirmations queued
   /// before it, so a caller renews well inside the lease. An [id] holding NUL
   /// is refused by the CLI with an [ArgumentError] before anything runs.
