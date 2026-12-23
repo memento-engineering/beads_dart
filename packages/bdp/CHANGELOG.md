@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The README says which beads bd claims (bdd-rp6). A patch that sets
+  `assignee` to the actor and `status` to `in_progress` was an update and a
+  status call from any status. As bd's claim (bdd-bgx) it is refused
+  (`rejected`) from any status but `open` and `in_progress`, such as
+  `blocked` or `closed`, even when the actor already holds the bead. The
+  code is unchanged.
 - The bd authority claims a bead for its actor, and gives its own claim back
   (bdd-bgx,
   `the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call`,
