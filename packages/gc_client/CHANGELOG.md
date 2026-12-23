@@ -1,4 +1,4 @@
-## Unreleased
+## 0.7.1
 
 - `processRun` and `SubprocessGcClient`, `sling` included, look a bare executable name up on the PATH of the given `environment` under Dart 3.14 as under 3.12 (bdd-wv6). Since 3.14 Dart itself looks it up on the caller's PATH, so another `gc` than the one asked for could run. A name that PATH does not hold fails as a spawn that cannot start, a `ProcessException` from `processRun` and a `GcTransportException` from `SubprocessGcClient`; the caller's PATH is never used in its place. A path, and a name given with an `environment` that sets no PATH, are spawned unchanged.
 
