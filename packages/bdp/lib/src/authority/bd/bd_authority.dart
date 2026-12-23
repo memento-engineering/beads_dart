@@ -303,6 +303,53 @@ final class BdScopeAuthority
     return held ? BdClaimRenewalFailed(refusal) : BdClaimLost(refusal);
   });
 
+  /// Takes back every claim of [holders] whose lease lapsed at least [grace]
+  /// ago: one `bd reclaim`, which alone judges the lapse. The claims are
+  /// those of the actors the caller names, and need not be [BdCli.actor]'s.
+  ///
+  /// bd opens each bead it takes back and takes its assignee off, in its one
+  /// call and by no mutation of the Scope, so the change leaves no receipt.
+  /// The answer is [BdReclaimed] with each claim, and with none when bd found
+  /// none, whereupon no read is taken. When any was taken back, the store is
+  /// read whole once before the answer, so the authority already serves the
+  /// beads as the store then holds them. When that read cannot be taken, the
+  /// answer still carries every claim, its [BdReclaimed.unread] says why, and
+  /// the authority's reads answer `temporarily-unavailable` until its next
+  /// whole read.
+  ///
+  /// It is [BdReclaimFailed], with no read after it, when bd cannot run or is
+  /// killed, refuses, or prints an answer that cannot be read. That does not
+  /// say that nothing was taken back: the next whole read serves whatever bd
+  /// did, and a repeated call takes back only what is still held and lapsed.
+  /// An authority that is closed or runs bd as no named actor answers it with
+  /// no call.
+  ///
+  /// The [grace] is passed in whole seconds, rounded up. Throws an
+  /// [ArgumentError] before any call when it is negative, when [holders] is
+  /// empty, and when a holder is blank or holds a comma, a double quote, a
+  /// line break or NUL: bd could then take back claims of holders nobody
+  /// named. Like [renewClaim], it waits for whatever is queued before it.
+  @effect
+  Future<BdReclaim> reclaimLapsed({
+    required Duration grace,
+    required Set<String> holders,
+  }) async {
+    final arguments = bdReclaimArguments(grace: grace, holders: holders);
+    return _serial(() async {
+      if (_noLeaseCall case final why?) return BdReclaimFailed(why);
+      final List<BdLapsedClaim> claims;
+      try {
+        claims = bdReclaimedOf(await _bd.json(arguments));
+      } on BdFailure catch (failure) {
+        return BdReclaimFailed(failure.message);
+      } on FormatException catch (unreadable) {
+        return BdReclaimFailed(unreadable.message);
+      }
+      if (claims.isEmpty) return BdReclaimed(claims);
+      return BdReclaimed(claims, unread: await _readAfterCall());
+    });
+  }
+
   /// Why no lease call can be made, or null when one can.
   String? get _noLeaseCall => _closed
       ? 'the authority is closed'

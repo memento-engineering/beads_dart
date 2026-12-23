@@ -89,3 +89,87 @@ List<String> bdHeartbeatArguments(String id) => [
   '--',
   id,
 ];
+
+/// What a holder's name may not hold: bd reads its `--assignee` flag as a
+/// row of comma-separated values, and no argument holds NUL.
+final _unreadableHolder = RegExp(r'[,"\r\n\u0000]');
+
+/// The call that takes back every claim of [holders] whose lease lapsed at
+/// least [grace] ago: `bd reclaim`, the grace in whole seconds, rounded up so
+/// that no claim is taken back sooner than asked, and one `--assignee` for
+/// each holder.
+///
+/// Throws an [ArgumentError] for a negative [grace], for no [holders], for a
+/// blank one and for one holding a comma, a double quote, a line break or
+/// NUL. `--any-replica` is never among the arguments: it lifts bd's guard on
+/// a lease another replica granted, whose holder may well be alive there.
+List<String> bdReclaimArguments({
+  required Duration grace,
+  required Set<String> holders,
+}) {
+  if (grace.isNegative) {
+    throw ArgumentError.value(grace, 'grace', 'is negative');
+  }
+  if (holders.isEmpty) {
+    throw ArgumentError.value(
+      holders,
+      'holders',
+      "names nobody, and bd would take back everybody's claims",
+    );
+  }
+  for (final holder in holders) {
+    if (holder.trim().isEmpty || holder.contains(_unreadableHolder)) {
+      throw ArgumentError.value(
+        holder,
+        'holders',
+        'is blank or holds a comma, a double quote, a line break or NUL: bd '
+            'would read it as another name or as several, or take back '
+            "everybody's claims",
+      );
+    }
+  }
+  final seconds =
+      (grace.inMicroseconds + Duration.microsecondsPerSecond - 1) ~/
+      Duration.microsecondsPerSecond;
+  return [
+    'reclaim',
+    '--older-than=${seconds}s',
+    for (final holder in holders) '--assignee=$holder',
+    '--json',
+  ];
+}
+
+/// The claims bd took back, from the JSON `bd reclaim --json` [printed],
+/// already decoded; none when its `reclaimed` is null or empty.
+///
+/// Throws a [FormatException] saying what is wrong when [printed] is no
+/// object, has no `reclaimed`, or has one that is neither null nor a list of
+/// entries that each hold a text `id` and a text `previous_owner`.
+List<BdLapsedClaim> bdReclaimedOf(Object? printed) {
+  if (printed is! Map<String, Object?>) {
+    throw const FormatException('bd reclaim printed no JSON object');
+  }
+  if (!printed.containsKey('reclaimed')) {
+    throw const FormatException('bd reclaim printed no reclaimed');
+  }
+  final reclaimed = printed['reclaimed'];
+  if (reclaimed == null) return const [];
+  if (reclaimed is! List<Object?>) {
+    throw const FormatException(
+      'bd reclaim printed a reclaimed that is no list',
+    );
+  }
+  return List.unmodifiable([
+    for (final entry in reclaimed)
+      if (entry case {
+        'id': final String id,
+        'previous_owner': final String previousOwner,
+      })
+        (id: id, previousOwner: previousOwner)
+      else
+        throw const FormatException(
+          'bd reclaim printed a reclaimed entry without a text id and a text '
+          'previous_owner',
+        ),
+  ]);
+}
