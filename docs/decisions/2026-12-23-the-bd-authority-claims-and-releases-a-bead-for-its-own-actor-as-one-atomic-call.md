@@ -14,7 +14,8 @@ register:
   updates:
     - "the-bd-authority-writes-a-patch-as-one-bd-update-through-bds-metadata-file"
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - "the-bd-authority-renews-its-claim-and-takes-back-lapsed-claims-of-named-holders"
   bead: "bdd-bgx"
   legacy-id: null
 ---
