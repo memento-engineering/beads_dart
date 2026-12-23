@@ -141,8 +141,11 @@ const _values = {
   'AuthorityRead', 'AuthorityReceipt', 'AuthorityNotAdmitted',
   'AuthorityResourceKind', 'AuthorityTypeDescriptor',
   'AuthorityEndpointConstraint', 'AuthorityTypeRevision',
-  // What a bd call printed, and how it failed; what a failed write was.
+  // What a bd call printed, and how it failed; what a failed write was; the
+  // answers about a claim's lease.
   'BdOutput', 'BdFailure', 'BdWriteFailure',
+  'BdClaimRenewal', 'BdClaimRenewed', 'BdClaimLost', 'BdClaimRenewalFailed',
+  'BdReclaim', 'BdReclaimed', 'BdReclaimFailed',
 };
 
 /// The members of the exported service types that act on nothing, by the
