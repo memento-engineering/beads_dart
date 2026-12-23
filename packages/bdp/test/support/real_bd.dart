@@ -208,6 +208,9 @@ final class RecordingCli implements BdCli {
 
   final BdCli inner;
 
+  @override
+  String get actor => inner.actor;
+
   /// Every call's arguments, in order.
   final List<List<String>> calls = [];
 

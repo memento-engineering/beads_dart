@@ -461,9 +461,10 @@ Every argument rides joined to its flag, a bead id follows `--`, and an
 argument holding NUL is refused before anything runs.
 
 An update applies its patch to the served properties and writes each
-top-level property that changed, and each metadata key the patch names. One
-patch is one `bd update ... --json -- <id>` carrying every flag below that
-rides "that update"; a status call and every ship follow it:
+top-level property that changed, and each metadata key the patch names. But
+for a claim and a release, the table's last two rows, one patch is one
+`bd update ... --json -- <id>` carrying every flag below that rides "that
+update"; a status call and every ship follow it:
 
 | Change | bd call |
 |---|---|
@@ -479,11 +480,21 @@ rides "that update"; a status call and every ship follow it:
 | `status` of a gate (`issue_type` `gate`) to `closed` | `bd gate resolve [--reason=<close_reason>] -- <id>`, after the update, confirmed by the status alone |
 | `status` to anything else | `bd update --status=<status> --json -- <id>`, after the update |
 | exactly one `add` or `replace` at each of `/description`, `/design` and `/acceptance_criteria`, at an `expectedRevision` | the guarded text update: one `bd update --description=<d> --design=<g> --acceptance=<a> --json -- <id>`, all three in that order even when one is unchanged, confirmed by each served text (one the read does not carry counting as empty) |
+| `assignee` set to the CLI's actor and `status` to `in_progress`, alone and in either order | the claim: `bd update --claim --json -- <id>`, made also when the read already shows both; when the read shows the bead `in_progress` with no assignee, `bd update --status=open --if-assignee= --if-status=in_progress --json -- <id>` runs before it; confirmed by both fields |
+| `assignee` removed and `status` set to `open`, alone and in either order | the release: `bd unclaim --if-assignee=<actor> --json -- <id>`, the actor always the CLI's and never the assignee served; confirmed by no assignee and the status `open` |
+
+A claim and a release are each bd's one atomic call, so of two actors that
+claim one bead one holds it, and a late release never takes a later holder's
+claim. A claim of a bead another holds, and a release of one, are bd's own
+refusal (`rejected`), and no call follows a refused one. The actor is
+`BdCli.actor`, who bd records the writes as; `serve_bd` takes it from
+`--actor`. A patch that sets `assignee` to anybody else is the update and the
+status call above.
 
 The guarded text update is conditional by the whole read before it: a bead
 that moved since the revision the client observed is `revision-mismatch`, and
-nothing runs. bd has no conditional write, so an edit another actor makes
-between that read and the call is still replaced.
+nothing runs. bd has no write conditional on a bead's text, so an edit
+another actor makes between that read and the call is still replaced.
 
 Each of these fails `validation-failed` before any call: a change of the
 whole properties or of the whole `metadata` map; a notes change that does
@@ -491,7 +502,11 @@ not extend the current notes; any other change naming `title`,
 `description`, `design` or `acceptance_criteria` (the three texts without an
 `expectedRevision`, one or two of them, the three beside any other path, a
 value that is not a text), which bd writes only whole over what other actors
-wrote; removing a property of the table; a metadata value that is null, or a
+wrote; of the two pairs of changes that make a claim and a release,
+either pair beside another change, because a claim or a release rides alone;
+a release of a bead with no assignee; a release by an empty actor, who has no
+claim to give back; removing a property of the table, `assignee` included
+in any patch but the release; a metadata value that is null, or a
 text bd would read as a number, boolean or null; a metadata key that is empty
 or holds `=`, and a key or text anywhere in a metadata value that holds NUL;
 a label that is empty or holds a comma, a `provides:` naming no capability,

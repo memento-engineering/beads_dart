@@ -53,7 +53,13 @@ import 'bd_writes.dart';
 /// the one `bd create` as `--deps`; a gate's create, a `create-bead` whose
 /// `issue_type` is `gate`, run as `bd gate create` and found again by its
 /// key, never made twice;
-/// and a gate's resolve, an update closing a gate, run as `bd gate resolve`.
+/// a gate's resolve, an update closing a gate, run as `bd gate resolve`;
+/// and the claim of a bead for the CLI's own actor, [BdCli.actor], and the
+/// release of that claim, each alone in its patch and each bd's one atomic
+/// call, `bd update --claim` and `bd unclaim --if-assignee=<actor>`, where
+/// any other change of both fields is an update and then a status call. bd
+/// refuses a claim of a bead another holds, and a release of one, and either
+/// beside another change is refused before any call.
 /// Before each write the store is read whole and the operation's expected
 /// revision checked against it; the operation then runs as the bd calls
 /// `bd_writes.dart` plans for it, and is confirmed by whole reads taken
@@ -1080,6 +1086,7 @@ final class BdScopeAuthority
         operation,
         id,
         record['properties']! as JsonMap,
+        actor: _bd.actor,
         served: _served,
       );
     } on BdWriteRefused catch (refusal) {

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- The bd authority claims a bead for its actor, and gives its own claim back
+  (bdd-bgx,
+  `the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call`,
+  accepted): a patch that sets `assignee` to the actor and `status` to
+  `in_progress` is `bd update --claim`, and one that removes `assignee` and
+  sets `status` to `open` is `bd unclaim --if-assignee=<actor>`. Each rides
+  alone and is refused beside another change. An `in_progress` bead with no
+  assignee is put back to `open` under a guard before it is claimed. Before
+  this version the claim's patch was two calls, so two actors that claimed one
+  bead both succeeded, and the release's was refused. Breaking for a class
+  that implements `BdCli`: it must add the member `String get actor`, who bd
+  records its writes as.
 - `serve_bd` is built with `dart build cli` (bdd-wv6), run from
   `packages/bdp` as the README gives it: Dart 3.14 refuses the earlier
   command, because sqlite3 carries build hooks. The program finds the SQLite

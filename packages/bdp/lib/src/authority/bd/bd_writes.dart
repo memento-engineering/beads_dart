@@ -21,6 +21,16 @@
 /// beside the removal of a key, so a patch that both sets and removes keys
 /// removes them on one more update right after.
 ///
+/// Two patches are not written that way, because a bead claimed in two calls
+/// is claimed by both of two actors. The claim, which gives the bead to the
+/// authority's own actor and puts it in progress, is `bd update --claim`;
+/// the release, which takes the assignee off and opens the bead, is
+/// `bd unclaim --if-assignee=<actor>`, guarded by that actor and never by
+/// the assignee a read served. Each is one compare-and-set of bd's, rides
+/// alone, and is refused before any call beside another change; bd refuses
+/// the claim of a bead another holds, and the release of one the actor does
+/// not hold.
+///
 /// Labels are added and removed on that update. bd reserves the `provides:`
 /// prefix to its ship verb, so a `provides:<cap>` label is written by the
 /// label `export:<cap>` and then `bd ship <cap>`, which bd makes only on a
@@ -292,6 +302,18 @@ typedef BdCreatePlan = ({
 /// `status` `closed` is `bd gate resolve` for a gate, `bd close` when it
 /// carries a `close_reason`, and `bd update --status=closed` otherwise.
 ///
+/// Two changes are the exceptions, each known by its changes alone, in
+/// either order. A change that sets `assignee` to [actor], who bd records
+/// this authority's writes as, and `status` to `in_progress` is the claim,
+/// `bd update --claim`, made whatever [current] shows, since a read may be
+/// stale and bd lets a holder repeat its claim. bd refuses to claim a bead
+/// in progress that nobody holds, so over one an update back to `open`,
+/// guarded by both, comes first. A change that removes `assignee` and sets
+/// `status` to `open` is the release, `bd unclaim --if-assignee=<actor>`,
+/// whoever [current] shows as the holder, so it gives back [actor]'s claim
+/// and no other. An empty [actor] claims nothing, and its release is
+/// refused: bd would write as some other name.
+///
 /// A labels change adds, on that update, each label the patched list holds
 /// and the bead does not, and removes each label the bead holds and the
 /// patched list does not. A `provides:<cap>` label is the label
@@ -310,14 +332,19 @@ typedef BdCreatePlan = ({
 /// cannot apply, a label that is empty, holds a comma or is a `provides:`
 /// naming no capability or one another served bead exports, a change that
 /// adds `provides:<cap>` while it removes `export:<cap>`, a metadata value
-/// [bdMetadataValue] refuses, a text holding NUL, and any property no flag
-/// writes.
+/// [bdMetadataValue] refuses, a text holding NUL, a claim or a release
+/// beside any other change, a release of a bead with no assignee, any other
+/// removal of the assignee, and any property no flag writes.
 BdUpdatePlan planBdUpdate(
   UpdateProperties operation,
   String id,
   JsonMap current, {
+  required String actor,
   Map<String, JsonMap> served = const {},
 }) {
+  if (_claimOrRelease(operation, id, current, actor) case final plan?) {
+    return plan;
+  }
   for (final change in operation.change) {
     final path = change['path']! as String;
     if (path.isEmpty || path == '/metadata') {
@@ -380,24 +407,7 @@ BdUpdatePlan planBdUpdate(
     // index into the empty list cannot apply.
     base['labels'] = <Object?>[];
   }
-  final JsonMap next;
-  try {
-    next = applyPatch(base, operation.change);
-  } on PatchFailure catch (failure) {
-    throw BdWriteRefused(
-      AuthorityProblem(
-        'validation-failed',
-        title: bdPatchTitle,
-        pointer: '${operation.pointer}/change',
-        diagnostics: [
-          {
-            'instanceLocation': failure.instanceLocation,
-            'message': failure.message,
-          },
-        ],
-      ),
-    );
-  }
+  final next = _patched(operation, base);
   final gate = base['issue_type'] == 'gate';
   final flags = <String>[];
   final checks = <BdDiffering>[];
@@ -651,6 +661,113 @@ BdUpdatePlan planBdUpdate(
     differing: (served) => [for (final check in checks) ...check(served)],
   );
 }
+
+/// [properties] with [operation]'s change applied.
+///
+/// Throws [BdWriteRefused] when the change does not apply to them.
+JsonMap _patched(UpdateProperties operation, JsonMap properties) {
+  try {
+    return applyPatch(properties, operation.change);
+  } on PatchFailure catch (failure) {
+    throw BdWriteRefused(
+      AuthorityProblem(
+        'validation-failed',
+        title: bdPatchTitle,
+        pointer: '${operation.pointer}/change',
+        diagnostics: [
+          {
+            'instanceLocation': failure.instanceLocation,
+            'message': failure.message,
+          },
+        ],
+      ),
+    );
+  }
+}
+
+/// The claim of the bead [id] for [actor], or the release of [actor]'s
+/// claim, when [operation]'s change holds the pair of either; null when it
+/// holds neither.
+///
+/// Throws [BdWriteRefused] when the change holds a pair and names any other
+/// path, when it is a release and [actor] is empty or [current] shows no
+/// assignee, and when it does not apply to [current].
+BdUpdatePlan? _claimOrRelease(
+  UpdateProperties operation,
+  String id,
+  JsonMap current,
+  String actor,
+) {
+  final last = {
+    for (final change in operation.change) change['path']! as String: change,
+  };
+  bool sets(String path, String value) => switch (last[path]) {
+    {'op': 'add' || 'replace', 'value': final Object? to} => to == value,
+    _ => false,
+  };
+  final claims =
+      actor.isNotEmpty &&
+      sets('/assignee', actor) &&
+      sets('/status', 'in_progress');
+  final releases =
+      last['/assignee']?['op'] == 'remove' && sets('/status', 'open');
+  if (!claims && !releases) return null;
+  if (last.length > 2) {
+    throw _invalid(
+      operation,
+      '/change',
+      'a claim or a release rides alone; write the other changes as a patch '
+          'of their own',
+    );
+  }
+  final held = _isHeld(current);
+  if (releases && actor.isEmpty) {
+    throw _invalid(
+      operation,
+      '/change',
+      'the authority runs bd as no named actor, so it has no claim to give '
+          'back',
+    );
+  }
+  if (releases && !held) {
+    throw _invalid(operation, '/change', 'the bead has no assignee to release');
+  }
+  _patched(operation, current);
+  final calls = [
+    if (releases)
+      ['unclaim', '--if-assignee=$actor', '--json', '--', id]
+    else ...[
+      if (!held && current['status'] == 'in_progress')
+        [
+          'update',
+          '--status=open',
+          '--if-assignee=',
+          '--if-status=in_progress',
+          '--json',
+          '--',
+          id,
+        ],
+      ['update', '--claim', '--json', '--', id],
+    ],
+  ];
+  _refuseNul(operation, calls);
+  final status = releases ? 'open' : 'in_progress';
+  return (
+    calls: calls,
+    metadata: null,
+    differing: (served) => [
+      if (releases ? _isHeld(served) : served['assignee'] != actor) 'assignee',
+      if (served['status'] != status) 'status',
+    ],
+  );
+}
+
+/// Whether [properties] show somebody holding the bead: its assignee is a
+/// non-empty text.
+bool _isHeld(JsonMap properties) => switch (properties['assignee']) {
+  final String holder => holder.isNotEmpty,
+  _ => false,
+};
 
 /// The prefix bd reserves to its ship verb.
 const _provides = 'provides:';
