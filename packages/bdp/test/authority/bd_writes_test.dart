@@ -247,7 +247,7 @@ void _planned() {
 void _writes({required bool journal}) {
   late StampedStore? store;
   late String? absence;
-  _Opened? opened;
+  final opened = <_Opened>[];
 
   setUpAll(() async {
     (store, absence) = await StampedStore.create();
@@ -259,13 +259,16 @@ void _writes({required bool journal}) {
   tearDownAll(() async => store?.delete());
 
   tearDown(() async {
-    await opened?.authority.close();
-    opened = null;
+    for (final each in opened) {
+      await each.authority.close();
+    }
+    opened.clear();
   });
 
-  /// An authority over the store, or null with the test skipped naming why.
-  Future<_Opened?> open() async {
-    final cli = await stampedCli(store, absence);
+  /// An authority over the store whose bd writes as [actor], or null with the
+  /// test skipped naming why.
+  Future<_Opened?> open({String actor = 'bdp-test'}) async {
+    final cli = await stampedCli(store, absence, actor: actor);
     if (cli == null) return null;
     final bd = RecordingCli(cli);
     final authority = await BdScopeAuthority.open(
@@ -273,9 +276,10 @@ void _writes({required bool journal}) {
       scope: scope,
       interval: const Duration(milliseconds: 100),
     );
-    opened = (authority: authority, bd: bd);
+    final made = (authority: authority, bd: bd);
+    opened.add(made);
     expect(authority.followsJournal, journal);
-    return opened;
+    return made;
   }
 
   String url(String id) => '${scope}beads/${Uri.encodeComponent(id)}';
@@ -911,4 +915,172 @@ void _writes({required bool journal}) {
       });
     },
   );
+
+  group('claims and releases over bd', () {
+    List<String> claim(String id) => ['update', '--claim', '--json', '--', id];
+    List<String> unclaim(String actor, String id) => [
+      'unclaim',
+      '--if-assignee=$actor',
+      '--json',
+      '--',
+      id,
+    ];
+
+    test('of two actors that claim one bead, one holds it and the other fails '
+        "in bd's words", () async {
+      final a = await open(actor: 'station-a');
+      if (a == null) return;
+      final b = await open(actor: 'station-b');
+      if (b == null) return;
+      final id = await humanCreate(store!, 'contended');
+      await a.authority.refresh();
+      await b.authority.refresh();
+      final receipts = await Future.wait([
+        update(a.authority, id, _claimFor('station-a'), key: 'claim'),
+        update(b.authority, id, _claimFor('station-b'), key: 'claim'),
+      ]);
+      final statuses = [for (final receipt in receipts) receipt.status];
+      expect(
+        statuses,
+        unorderedEquals(['completed', 'failed']),
+        reason: '${[for (final receipt in receipts) receipt.json]}',
+      );
+      final aWon = statuses.first == 'completed';
+      final winner = aWon ? 'station-a' : 'station-b';
+      final (loser, loserName, lost) = aWon
+          ? (b, 'station-b', receipts.last)
+          : (a, 'station-a', receipts.first);
+      expect(lost.problem!['title'], 'bd refused the write');
+      expect(
+        lost.problem!['detail'],
+        isA<String>().having((detail) => detail, 'bd text', isNotEmpty),
+      );
+      final row = await humanRow(id);
+      expect(row['assignee'], winner);
+      expect(row['status'], 'in_progress');
+
+      // Two commits that collide may end in bd's text for exhausted retries;
+      // a claim made once the other stands is always told who holds it.
+      final again = await update(
+        loser.authority,
+        id,
+        _claimFor(loserName),
+        key: 'claim-again',
+      );
+      expect(again.status, 'failed', reason: '${again.json}');
+      expect(again.problem!['title'], 'bd refused the write');
+      expect(
+        again.problem!['detail'],
+        contains('issue already claimed by $winner'),
+      );
+      expect(loser.bd.writes.last, claim(id));
+      expect((await humanRow(id))['assignee'], winner);
+    });
+
+    test('an in_progress bead with no assignee is claimed, its holder repeats '
+        'the claim, and a release leaves it open with no assignee', () async {
+      final o = await open(actor: 'station-a');
+      if (o == null) return;
+      final id = await humanCreate(store!, 'abandoned');
+      await human(store!, [
+        'update',
+        '--status=in_progress',
+        '--json',
+        '--',
+        id,
+      ]);
+      await o.authority.refresh();
+      final claimed = await update(
+        o.authority,
+        id,
+        _claimFor('station-a'),
+        key: 'claim-abandoned',
+      );
+      expect(claimed.status, 'completed', reason: '${claimed.json}');
+      final writes = [
+        [
+          'update',
+          '--status=open',
+          '--if-assignee=',
+          '--if-status=in_progress',
+          '--json',
+          '--',
+          id,
+        ],
+        claim(id),
+      ];
+      expect(o.bd.writes, writes);
+      final held = await humanRow(id);
+      expect(held['assignee'], 'station-a');
+      expect(held['status'], 'in_progress');
+
+      final repeated = await update(
+        o.authority,
+        id,
+        _claimFor('station-a'),
+        key: 'claim-repeated',
+      );
+      expect(repeated.status, 'completed', reason: '${repeated.json}');
+      expect(o.bd.writes, [...writes, claim(id)]);
+
+      final released = await update(
+        o.authority,
+        id,
+        _release,
+        key: 'release-mine',
+      );
+      expect(released.status, 'completed', reason: '${released.json}');
+      expect(o.bd.writes, [...writes, claim(id), unclaim('station-a', id)]);
+      final row = await humanRow(id);
+      expect(row['status'], 'open');
+      expect(row['assignee'] ?? '', isEmpty);
+    });
+
+    test('a release by an actor whose bead another has since claimed fails '
+        "and leaves the other's claim", () async {
+      final a = await open(actor: 'station-a');
+      if (a == null) return;
+      final b = await open(actor: 'station-b');
+      if (b == null) return;
+      final id = await humanCreate(store!, 'reclaimed');
+      await a.authority.refresh();
+      final first = await update(
+        a.authority,
+        id,
+        _claimFor('station-a'),
+        key: 'first-holder',
+      );
+      expect(first.status, 'completed', reason: '${first.json}');
+      await human(store!, ['unclaim', '--force', '--json', '--', id]);
+      final second = await update(
+        b.authority,
+        id,
+        _claimFor('station-b'),
+        key: 'second-holder',
+      );
+      expect(second.status, 'completed', reason: '${second.json}');
+
+      await a.authority.refresh();
+      expect(
+        (await a.authority.readBead(url(id))).properties['assignee'],
+        'station-b',
+      );
+      final refused = await update(
+        a.authority,
+        id,
+        _release,
+        key: 'late-release',
+      );
+      expect(refused.status, 'failed', reason: '${refused.json}');
+      expect(refused.problem!['title'], 'bd refused the write');
+      expect(
+        refused.problem!['detail'],
+        allOf(contains('assignee mismatch'), contains('station-b')),
+      );
+      expect(a.bd.writes.last, unclaim('station-a', id));
+      final row = await humanRow(id);
+      expect(row['assignee'], 'station-b');
+      expect(row['status'], 'in_progress');
+    });
+  });
 }
