@@ -15,7 +15,8 @@ register:
   updates:
     - "the-bd-authority-writes-a-provides-label-through-bd-ship"
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call
   bead: "bdd-oz4"
   legacy-id: null
 ---
