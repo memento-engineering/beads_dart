@@ -13,7 +13,7 @@ read-only client for the Gas City supervisor's HTTP API) and `packages/gc_client
 
 ## The gate
 
-CI's `dart` job (`.github/workflows/ci.yaml`, Dart 3.12.2) runs, from the repository root:
+CI's `dart` job (`.github/workflows/ci.yaml`, Dart 3.14.3) runs, from the repository root:
 
 ```sh
 dart pub get
