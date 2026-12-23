@@ -457,6 +457,21 @@ void main() {
       );
       expect(name.stdout, await callersUname());
     });
+
+    test('a runner receives the bare name unchanged, though the given PATH '
+        'does not hold it', () async {
+      final empty = Directory('${tmp.path}/empty')..createSync();
+      final runner = Runner(stdout: '[{"id":"b-1"}]');
+      final gc = SubprocessGcClient(
+        executable: 'gc',
+        environment: {'PATH': empty.path},
+        runner: runner.call,
+      );
+      await gc.showBead('b-1');
+      expect(runner.runs, hasLength(1));
+      expect(runner.runs.single.executable, 'gc');
+      expect(runner.runs.single.environment, {'PATH': empty.path});
+    });
   });
 
   test('updateMetadata refuses an empty map or a bad key and runs nothing', () {
