@@ -141,10 +141,15 @@ void _planned() {
       bead(status: 'in_progress'),
       bead(status: 'in_progress', assignee: ''),
     ]) {
-      expect(plan(_claimFor('station-a'), current).calls, [
-        reopen,
-        claim,
-      ], reason: '$current');
+      for (final change in [
+        _claimFor('station-a'),
+        _claimFor('station-a').reversed.toList(),
+      ]) {
+        expect(plan(change, current).calls, [
+          reopen,
+          claim,
+        ], reason: '$change over $current');
+      }
     }
   });
 
