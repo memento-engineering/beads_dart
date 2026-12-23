@@ -1,7 +1,7 @@
 // A bd that answers from memory, for tests that need no bd on the PATH. It
 // keeps rows as `bd list --json` prints them, answers the verbs the bd
-// authority calls, its gate and ship verbs among them, the way bd 1.3
-// prints them, and records every call. With [FakeBd.journal] on it keeps bd's
+// authority calls, its gate, ship and heartbeat verbs among them, the way bd
+// 1.3 prints them, and records every call. With [FakeBd.journal] on it keeps bd's
 // events journal as bd 1.3.4 does: a row a test edits through `row` journals
 // nothing, as a `bd sql` write would not.
 import 'dart:convert';
@@ -142,6 +142,7 @@ final class FakeBd implements BdCli {
       'create' => _create(arguments),
       'update' => _update(arguments),
       'unclaim' => _unclaim(arguments),
+      'heartbeat' => _heartbeat(arguments),
       'close' => _close(arguments),
       'gate' => _gate(arguments),
       'ship' => _ship(arguments),
@@ -546,6 +547,24 @@ final class FakeBd implements BdCli {
       ..['status'] = 'open';
     _touch(found);
     return _ok([found]);
+  }
+
+  /// `bd heartbeat`, as bd 1.3.4 answers it: the holder of a bead in
+  /// progress renews its lease, which no row shows and no event journals.
+  BdOutput _heartbeat(List<String> arguments) {
+    final id = _subject(arguments);
+    final found = rows.where((row) => row['id'] == id).firstOrNull;
+    if (found == null) return _error('issue $id not found');
+    final holder = _holder(found);
+    if (found['status'] != 'in_progress' || holder.isEmpty) {
+      return _error(
+        'heartbeat $id: issue not claimable: $id status ${found['status']}',
+      );
+    }
+    if (holder != actor) {
+      return _error('heartbeat $id: issue already claimed by $holder');
+    }
+    return _ok({'id': id, 'status': 'heartbeat', 'owner': actor});
   }
 
   BdOutput _close(List<String> arguments) {

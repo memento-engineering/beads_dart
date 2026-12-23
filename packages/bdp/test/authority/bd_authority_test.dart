@@ -2571,6 +2571,125 @@ void main() {
     });
   });
 
+  group('the bd authority renews and takes back claims', () {
+    late FakeBd bd;
+    late BdScopeAuthority authority;
+
+    setUp(() async {
+      bd = FakeBd(actor: 'station-a')..add('t-1');
+      authority = await _open(bd);
+    });
+
+    tearDown(() => authority.close());
+
+    /// Puts [id] in [status], held by [holder] or by nobody.
+    void put(String id, String status, [String? holder]) {
+      final row = bd.row(id)..['status'] = status;
+      if (holder == null) {
+        row.remove('assignee');
+      } else {
+        row['assignee'] = holder;
+      }
+    }
+
+    BdOutput refusal(String error) =>
+        BdOutput(exitCode: 1, stdout: jsonEncode({'error': error}));
+
+    Matcher lost(Object? message) =>
+        isA<BdClaimLost>().having((it) => it.message, 'message', message);
+
+    Matcher failed(Object? message) => isA<BdClaimRenewalFailed>().having(
+      (it) => it.message,
+      'message',
+      message,
+    );
+
+    test(
+      'a renewal by the holder is one heartbeat and no whole read',
+      () async {
+        put('t-1', 'in_progress', 'station-a');
+        final calls = bd.calls.length;
+        final lists = bd.lists;
+        expect(await authority.renewClaim('t-1'), isA<BdClaimRenewed>());
+        expect(bd.calls.skip(calls), [
+          ['heartbeat', '--json', '--', 't-1'],
+        ]);
+        expect(bd.lists, lists);
+      },
+    );
+
+    test('a refused renewal is lost when the one whole read after it shows the '
+        'claim gone', () async {
+      for (final id in ['t-2', 't-3', 't-4', 't-5']) {
+        bd.add(id);
+      }
+      await authority.refresh();
+      put('t-1', 'in_progress', 'station-b');
+      put('t-3', 'in_progress');
+      put('t-4', 'closed', 'station-a');
+      bd.remove('t-5');
+      for (final (id, text) in [
+        ('t-1', 'heartbeat t-1: issue already claimed by station-b'),
+        ('t-2', 'heartbeat t-2: issue not claimable: t-2 status open'),
+        ('t-3', 'heartbeat t-3: issue not claimable: t-3 status in_progress'),
+        ('t-4', 'heartbeat t-4: issue not claimable: t-4 status closed'),
+        ('t-5', 'issue t-5 not found'),
+      ]) {
+        final lists = bd.lists;
+        expect(await authority.renewClaim(id), lost(text), reason: id);
+        expect(bd.lists, lists + 1, reason: id);
+        if (id == 't-1') {
+          expect(
+            (await authority.readBead(_bead(id))).properties['assignee'],
+            'station-b',
+          );
+        }
+      }
+    });
+
+    test(
+      'a renewal is failed when bd cannot run and no read follows',
+      () async {
+        put('t-1', 'in_progress', 'station-a');
+        bd.intercept = (arguments) => arguments.first == 'heartbeat'
+            ? throw const BdFailure('heartbeat', 'gone')
+            : null;
+        final lists = bd.lists;
+        expect(await authority.renewClaim('t-1'), failed('gone'));
+        expect(bd.calls.last.first, 'heartbeat');
+        expect(bd.lists, lists);
+      },
+    );
+
+    test('a refused renewal is failed while the store still shows the actor '
+        'holding the bead', () async {
+      put('t-1', 'in_progress', 'station-a');
+      bd.intercept = (arguments) =>
+          arguments.first == 'heartbeat' ? refusal('database is locked') : null;
+      final lists = bd.lists;
+      expect(await authority.renewClaim('t-1'), failed('database is locked'));
+      expect(bd.lists, lists + 1);
+    });
+
+    test('a refused renewal is failed when the read after it cannot be '
+        'taken', () async {
+      put('t-1', 'in_progress', 'station-b');
+      bd.intercept = (arguments) =>
+          arguments.first == 'list' ? refusal('down') : null;
+      final lists = bd.lists;
+      expect(
+        await authority.renewClaim('t-1'),
+        failed(
+          allOf(
+            contains('issue already claimed by station-b'),
+            contains('down'),
+          ),
+        ),
+      );
+      expect(bd.lists, lists + 1);
+    });
+  });
+
   group("the bd authority follows bd's events journal", () {
     const interval = Duration(milliseconds: 5);
     const setting = ['config', 'get', 'events-journal', '--json'];

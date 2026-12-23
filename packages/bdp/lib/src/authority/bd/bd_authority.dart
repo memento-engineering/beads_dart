@@ -12,6 +12,7 @@ import '../local.dart';
 import '../operations.dart';
 import '../problem.dart';
 import '../types.dart';
+import 'bd_claims.dart';
 import 'bd_cli.dart';
 import 'bd_rows.dart';
 import 'bd_writes.dart';
@@ -261,6 +262,60 @@ final class BdScopeAuthority
   /// queued, and answers once it is applied or refused.
   @effect
   Future<void> refresh() => _serial(_readWhole);
+
+  /// Moves the lease of the actor's claim of the bead [id], a bd id, forward:
+  /// one `bd heartbeat` as [BdCli.actor], and for nobody else.
+  ///
+  /// It answers [BdClaimRenewed] when bd did, and nothing a read serves has
+  /// changed, so no whole read is taken. When bd refuses, the store is read
+  /// whole once, with no retry, and that read tells what the refusal means;
+  /// bd's text never does. It is [BdClaimLost], with bd's own text, when the
+  /// read shows no such bead, or shows it not `in_progress` or assigned to
+  /// anybody but the actor. It is [BdClaimRenewalFailed] when the read still
+  /// shows the actor holding the bead `in_progress`, and when the read cannot
+  /// be taken, since a store that cannot be read does not show that the claim
+  /// is lost. A bd that did not run is [BdClaimRenewalFailed] too, with no
+  /// read after it, and an authority that is closed or runs bd as no named
+  /// actor answers it with no call.
+  ///
+  /// The call waits for the polls, reads and write confirmations queued
+  /// before it, so a caller renews well inside the lease. An [id] holding NUL
+  /// is refused by the CLI with an [ArgumentError] before anything runs.
+  @effect
+  Future<BdClaimRenewal> renewClaim(String id) => _serial(() async {
+    if (_noLeaseCall case final why?) return BdClaimRenewalFailed(why);
+    final BdOutput output;
+    try {
+      output = await _bd.run(bdHeartbeatArguments(id));
+    } on BdFailure catch (failure) {
+      return BdClaimRenewalFailed(failure.message);
+    }
+    if (output.exitCode == 0) return const BdClaimRenewed();
+    final refusal = bdExplain(output);
+    if (await _readAfterCall() case final why?) {
+      return BdClaimRenewalFailed(
+        '$refusal; and the store could not be read after it: $why',
+      );
+    }
+    final bead = _served[id];
+    final held =
+        bead?['status'] == 'in_progress' && bead?['assignee'] == _bd.actor;
+    return held ? BdClaimRenewalFailed(refusal) : BdClaimLost(refusal);
+  });
+
+  /// Why no lease call can be made, or null when one can.
+  String? get _noLeaseCall => _closed
+      ? 'the authority is closed'
+      : _bd.actor.isEmpty
+      ? 'the authority runs bd as no named actor'
+      : null;
+
+  /// Takes one whole read; answers why it could not be taken, or null.
+  @effect
+  Future<String?> _readAfterCall() async {
+    await _readWhole();
+    return _closed ? 'the authority is closed' : _unavailable;
+  }
 
   /// Stops reading the store, waits for the read or write in flight, then
   /// ends every live [watch] stream and drops the projection.

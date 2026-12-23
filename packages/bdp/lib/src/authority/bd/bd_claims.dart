@@ -80,3 +80,12 @@ final class BdReclaimFailed extends BdReclaim {
   /// Why.
   final String message;
 }
+
+/// The call that renews the claim of the bead [id]: `bd heartbeat`, the id
+/// after `--`, so one that begins with a dash is never read as a flag.
+List<String> bdHeartbeatArguments(String id) => [
+  'heartbeat',
+  '--json',
+  '--',
+  id,
+];
