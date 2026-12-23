@@ -4,6 +4,9 @@
 build/
 pubspec.lock
 
+# fvm's link to the SDK that .fvmrc pins; .fvmrc itself is tracked.
+.fvm/
+
 # Beads / Dolt files (added by bd init)
 .dolt/
 *.db
