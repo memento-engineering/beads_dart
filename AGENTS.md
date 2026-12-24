@@ -73,6 +73,9 @@ both with `dart run tool/test_entry.dart` from the repository root; never edit t
 
 ## Decisions
 
+This repository keeps a decision register in `docs/decisions/`: run `decisions prime` before deciding or
+changing anything.
+
 Rulings live in the register at `docs/decisions`, written with the `decisions` CLI
 (`decisions guide decide`, then `decisions new`) and checked with `decisions lint docs/decisions`.
 Read the entries whose surfaces cover what you change before changing it.
