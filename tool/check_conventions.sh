@@ -1,6 +1,6 @@
 #!/bin/sh
-# Checks what bdd-kxn added, from the repository root: CLAUDE.md is the one
-# line @AGENTS.md, AGENTS.md states each convention a substation reads, and
+# Checks what bdd-kxn added, from the repository root: there is no
+# CLAUDE.md, AGENTS.md states each convention a substation reads, and
 # ci.yaml carries the merge-queue trigger and the ci-required job.
 # Exits 0 printing nothing, or 1 naming each file and the text it lacks.
 set -u
@@ -9,9 +9,8 @@ status=0
 need() {
   grep -qF -- "$2" "$1" || { echo "$1 lacks: $2" >&2; status=1; }
 }
-if [ "$(cat CLAUDE.md 2>/dev/null)" != '@AGENTS.md' ] ||
-  [ "$(wc -l < CLAUDE.md)" -ne 1 ]; then
-  echo 'CLAUDE.md is not the single line @AGENTS.md' >&2
+if [ -e CLAUDE.md ] || [ -L CLAUDE.md ]; then
+  echo 'CLAUDE.md exists: AGENTS.md is the one instruction file, so move what it says there' >&2
   status=1
 fi
 for text in 'README.md' 'packages/bdp' 'packages/gc_api' 'packages/gc_client' \
