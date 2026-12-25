@@ -1,6 +1,6 @@
 # beads_dart: agent instructions
 
-This is the repository's one agent document; CLAUDE.md only imports it. Issues are beads with
+This is the repository's one agent document. Issues are beads with
 the prefix `bdd`.
 
 ## Packages
