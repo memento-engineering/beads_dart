@@ -1,7 +1,8 @@
 include: package:lints/recommended.yaml
 
 plugins:
-  genesis_lint: ^0.3.0-dev.1
+  # An exact version: a new one may add rules, which would fail the gate on main.
+  genesis_lint: 0.3.0-dev.1
 
 analyzer:
   # A lint probe copies its fixtures into a package's build/ to analyze them;
