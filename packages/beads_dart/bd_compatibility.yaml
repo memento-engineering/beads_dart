@@ -1,0 +1,26 @@
+floor: v1.0.5
+# `floor` is the oldest bd this package supports. Together with upstream's
+# latest RELEASE it formed the compatibility matrix the_grid's publish workflow
+# ran before publishing. That workflow stayed in the_grid: here
+# tool/bd_compatibility/run.sh is run by hand.
+#
+# There is deliberately no release-embargo key here. A `day_one_wait_through`
+# gate briefly refused every beads_dart publish while upstream's latest release
+# sorted below it, which blocked 0.2.0-rc.6 (and power_station behind it) for a
+# reason unrelated to that release: this package ships CANDIDATES against bd's
+# own CANDIDATES, so what upstream has promoted to a release says nothing about
+# whether a beads_dart candidate may ship. Compatibility evidence is the matrix
+# plus the fixture sets under fixtures/upstream/, never a hold on the tag.
+fork_patches:
+  graph_apply_parent_cycle_skip:
+    repository: nicholasspencer/beads
+    base_sha: f9fe4ef2a6d3d90b52f1b62df15a5b2c0833c82b
+    ref: grid-v1.0.5-graph-apply-parent-cycle-skip.1
+    fixture_set: 2026-09-01-bd-grid-v1.0.5-graph-apply-parent-cycle-skip.1
+    resolved_sha_receipt: fixtures/upstream/2026-09-01-bd-grid-v1.0.5-graph-apply-parent-cycle-skip.1/README.md
+  dep_cycle_indexed_recursion:
+    repository: nicholasspencer/beads
+    base_sha: a45199a546f959044426b98716975c70b7c77a16
+    ref: grid-head-a45199a-dep-cycle-indexed-recursion.1
+    fixture_set: 2026-09-03-bd-grid-head-a45199a-dep-cycle-indexed-recursion.1
+    resolved_sha_receipt: fixtures/upstream/2026-09-03-bd-grid-head-a45199a-dep-cycle-indexed-recursion.1/README.md
