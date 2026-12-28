@@ -638,8 +638,8 @@ class BdCliService {
     if (!verifyTextRoundTrip) return;
 
     final expected = <String, String>{
-      if (acceptanceCriteria != null) 'acceptanceCriteria': acceptanceCriteria,
-      if (notes != null) 'notes': notes,
+      'acceptanceCriteria': ?acceptanceCriteria,
+      'notes': ?notes,
       if (appendNotes != null && appendNotes.isNotEmpty)
         'appendNotes': expectedNotes,
     };

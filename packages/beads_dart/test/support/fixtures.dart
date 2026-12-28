@@ -4,11 +4,11 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 /// Locates the version-pinned upstream fixtures
-/// (`fixtures/upstream/2026-07-10-bd-1.0.5/`) from the repo root, walking up
+/// (`fixtures/upstream/2026-07-10-bd-1.0.5/`) from the package root, walking up
 /// from the test's working directory so tests pass regardless of whether they
 /// run from the package or the workspace root. Fixtures are the single source
-/// of truth — never copied into the package (CLAUDE.md: version-pinned,
-/// re-captured only via the porting skill).
+/// of truth: version-pinned, re-captured only with
+/// `tool/capture_upstream_fixtures.dart`, never hand-edited.
 const fixtureSet = '2026-07-10-bd-1.0.5';
 
 Directory _fixtureDir() {

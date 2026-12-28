@@ -5,8 +5,6 @@ import 'package:test/test.dart';
 import '../../tool/capture_upstream_fixtures.dart' as capture_tool;
 import '../support/fake_bd_runner.dart';
 
-File repoFile(String path) => File('../../$path');
-
 BdReply ok(String body) => BdReply(stdout: body);
 
 BdReply error(String body) => BdReply(exitCode: 1, stdout: body);
@@ -33,22 +31,6 @@ void main() {
 
   tearDown(() {
     if (temp.existsSync()) temp.deleteSync(recursive: true);
-  });
-
-  test('A57 records ref naming while ADR-0001 remains historical', () {
-    final register = repoFile(
-      'docs/decisions/2026-08-08-a57-upstream-fixture-directories-name-the-selected-bd-ref-tg.md',
-    ).readAsStringSync();
-    final ratified = repoFile(
-      'docs/decisions/2026-06-11-adr-0001-technical-foundations.md',
-    ).readAsStringSync();
-    expect(register, contains('## A57 (2026-08-08)'));
-    expect(register, contains('fixtures/upstream/<date>-bd-<ref>/'));
-    expect(register, contains('D-BD1'));
-    expect(register, contains('40-character lowercase hexadecimal commit SHA'));
-    expect(register, contains('**Status:** Pending'));
-    expect(ratified, contains('fixtures/upstream/<date>-bd-<version>/'));
-    expect(ratified, isNot(contains('<date>-bd-<ref>')));
   });
 
   test('captures exact bytes, argv, provenance, and 25 export lines', () async {

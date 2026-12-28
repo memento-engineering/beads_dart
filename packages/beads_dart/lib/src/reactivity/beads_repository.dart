@@ -56,10 +56,7 @@ class BeadsRepository {
   List<Bead> get readyBeads {
     final snapshot = _current;
     if (snapshot == null) return const [];
-    return [
-      for (final id in snapshot.readyIds)
-        if (snapshot.bead(id) case final bead?) bead,
-    ];
+    return [for (final id in snapshot.readyIds) ?snapshot.bead(id)];
   }
 
   Bead? bead(String id) => _current?.bead(id);

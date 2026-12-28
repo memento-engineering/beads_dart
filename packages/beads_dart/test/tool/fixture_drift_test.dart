@@ -64,7 +64,7 @@ const beadWireKeys = <String>{
 const seedDrivenAbsences = <String>{'owner'};
 
 Object? fixture(String path) =>
-    jsonDecode(File('../../fixtures/upstream/$path').readAsStringSync());
+    jsonDecode(File('fixtures/upstream/$path').readAsStringSync());
 
 Map<String, Object?> issueMap(Object? value) {
   if (value case final Map<String, Object?> map) {
@@ -106,9 +106,7 @@ Set<String> issueKeyUnion(String set) {
     }
   }
   for (final line in const LineSplitter().convert(
-    File(
-      '../../fixtures/upstream/$set/fx-export-sample.jsonl',
-    ).readAsStringSync(),
+    File('fixtures/upstream/$set/fx-export-sample.jsonl').readAsStringSync(),
   )) {
     if (line.trim().isEmpty) continue;
     keys.addAll((jsonDecode(line) as Map<String, Object?>).keys);
@@ -248,7 +246,7 @@ void main() {
 
   test('rc.1 README records the deltas the byte set cannot witness', () {
     final readme = File(
-      '../../fixtures/upstream/$rcFixtureSet/README.md',
+      'fixtures/upstream/$rcFixtureSet/README.md',
     ).readAsStringSync();
     expect(readme, contains('v1.3.0-rc.1'));
     expect(readme, contains('9c6a69ec12350959ec8c495c74eeb02902d629b6'));

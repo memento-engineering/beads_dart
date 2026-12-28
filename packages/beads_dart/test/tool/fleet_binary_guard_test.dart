@@ -69,9 +69,7 @@ void main() {
   });
 
   test('run.sh keeps its two-argument form (no invoker-selected mode)', () {
-    final runner = File(
-      '../../tool/bd_compatibility/run.sh',
-    ).readAsStringSync();
+    final runner = File('tool/bd_compatibility/run.sh').readAsStringSync();
     expect(runner, contains(r'[[ $# -eq 2 ]]'));
     expect(runner, isNot(contains(r'$3')));
     expect(

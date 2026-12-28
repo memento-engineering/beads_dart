@@ -1,7 +1,8 @@
 floor: v1.0.5
 # `floor` is the oldest bd this package supports. Together with upstream's
-# latest RELEASE it forms the compatibility matrix the publish workflow runs
-# before publishing.
+# latest RELEASE it formed the compatibility matrix the_grid's publish workflow
+# ran before publishing. That workflow stayed in the_grid: here
+# tool/bd_compatibility/run.sh is run by hand.
 #
 # There is deliberately no release-embargo key here. A `day_one_wait_through`
 # gate briefly refused every beads_dart publish while upstream's latest release
