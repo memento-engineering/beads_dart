@@ -110,13 +110,18 @@ cross-workspace write rather than flaking); the no-SQL-writes/no-hooks
 invariants run in a hermetic temp workspace.
 
 ```bash
-cd packages/beads_dart && dart analyze && dart test
+cd packages/beads_dart
+dart analyze && dart test                 # offline: integration tests are skipped
+dart test --run-skipped -t integration   # real bd and dolt on PATH, no BEADS_* set
 ```
 
 ## Docs
 
-Layering and decisions live at the repo level: the technical-foundation docs (technical
+The package moved here from
+[the_grid](https://github.com/memento-engineering/the_grid), which is archived.
+Its history, its decisions (cited as `the_grid#<slug>`, ADR and D numbers) and
+the docs named here stay there: the technical-foundation docs (technical
 foundations — the envelope pin, bd-only writes, fakes-not-mocks),
-the package-topology docs (what stays here vs `grid_engine`), and
-the ready-work-port docs. The repo's build-order notes record
-the order this package was built in.
+the package-topology docs (what stays here vs `grid_engine`), the
+ready-work-port docs, and the build-order notes, which record the order this
+package was built in.

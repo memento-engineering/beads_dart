@@ -6,10 +6,11 @@ the prefix `bdd`.
 ## Packages
 
 Each package lives under `packages/<name>` and is versioned and tagged on its own. The table in
-`README.md` says what each is and its version; the workspace (`pubspec.yaml`) holds three:
+`README.md` says what each is and its version; the workspace (`pubspec.yaml`) holds four:
 `packages/bdp` (the BDP client, its SQLite authority and `serve_bd`), `packages/gc_api` (a
-read-only client for the Gas City supervisor's HTTP API) and `packages/gc_client` (the
-`GcClient` seam over a Gas City city). README's `beads_dart` row is planned, not a package here.
+read-only client for the Gas City supervisor's HTTP API), `packages/gc_client` (the
+`GcClient` seam over a Gas City city) and `packages/beads_dart` (the predecessor bd client, over
+the `bd` CLI and Dolt SQL).
 
 ## The gate
 

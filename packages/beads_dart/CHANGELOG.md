@@ -1,3 +1,10 @@
+## Unreleased
+
+- The package lives in memento-engineering/beads_dart, moved from memento-engineering/the_grid, and
+  is released there by git tag, never to pub.dev. Its captured bd fixtures and
+  `tool/bd_compatibility/run.sh` are inside the package. A plain `dart test` skips the integration
+  tests; `dart test --run-skipped -t integration` runs them. The API and behaviour are unchanged.
+
 ## 0.3.0-dev.9
 
  - **FIX**(runtime): harden session void safety (#522).
