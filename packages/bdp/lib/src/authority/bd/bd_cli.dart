@@ -15,7 +15,8 @@ abstract interface class BdCli {
   String get actor;
 
   /// Runs `bd` with [arguments] and answers what it printed, whatever it
-  /// exited with.
+  /// exited with. The bd authority may call it while an earlier call still
+  /// runs.
   @effect
   Future<BdOutput> run(List<String> arguments);
 }
@@ -131,7 +132,8 @@ extension BdCalls on BdCli {
 /// one holding NUL before anything runs, runs with only [environmentAllowlist]
 /// of the parent's environment plus the store, the actor and bd's
 /// non-interactive mode, and is killed when it runs past [bound] and then
-/// [drainBound]. Calls run one at a time, in the order they were made.
+/// [drainBound]. A call starts at once and may overlap others, so a caller that
+/// needs an order awaits each call before it makes the next.
 final class BdProcessCli implements BdCli {
   /// The CLI at [executable] over the store in [workspace].
   BdProcessCli({
@@ -179,8 +181,6 @@ final class BdProcessCli implements BdCli {
   /// its end, so a child bd leaves holding stdout open is waited for.)
   final Duration drainBound;
 
-  Future<void> _tail = Future.value();
-
   /// The environment every call runs with.
   Map<String, String> get environment {
     final parent = Platform.environment;
@@ -193,7 +193,8 @@ final class BdProcessCli implements BdCli {
     };
   }
 
-  /// Runs `bd` with [arguments] after every call made before it.
+  /// Runs `bd` with [arguments] at once, whatever other calls are running: it
+  /// may overlap them, and a caller that needs an order awaits each call.
   ///
   /// Throws an [ArgumentError] when an argument holds NUL, before anything
   /// runs, and a [BdFailure] when bd cannot be started or is still running
@@ -210,22 +211,6 @@ final class BdProcessCli implements BdCli {
         );
       }
     }
-    final call = _after(_tail, arguments);
-    _tail = _settled(call);
-    return call;
-  }
-
-  static Future<void> _settled(Future<void> call) async {
-    try {
-      await call;
-    } on Object {
-      return;
-    }
-  }
-
-  @effect
-  Future<BdOutput> _after(Future<void> previous, List<String> arguments) async {
-    await previous;
     return _call(arguments);
   }
 
