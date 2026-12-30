@@ -214,6 +214,10 @@ final class RecordingCli implements BdCli {
   /// Every call's arguments, in order.
   final List<List<String>> calls = [];
 
+  /// Keeps a recorded call back until the future it answers completes; null
+  /// keeps none.
+  Future<void> Function(List<String> arguments)? hold;
+
   /// Answers a call before [inner] does; null passes it on.
   BdOutput? Function(List<String> arguments)? intercept;
 
@@ -228,6 +232,7 @@ final class RecordingCli implements BdCli {
   @override
   Future<BdOutput> run(List<String> arguments) async {
     calls.add(List.of(arguments));
+    await hold?.call(arguments);
     if (intercept?.call(arguments) case final answer?) return answer;
     return inner.run(arguments);
   }

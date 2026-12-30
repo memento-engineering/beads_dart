@@ -2,13 +2,15 @@
 // those tests call the planner alone and run no bd. Then writes against a
 // real bd store in proxied-server mode: each is seen both through the Scope
 // and by a human's own bd list, beside what another actor wrote, once over a
-// store whose events journal is off and once over one whose journal is on.
+// store whose events journal is off and once over one whose journal is on;
+// among them, two creates of one id started together leave one bead.
 // Last, the leases of claims over the same stores: a renewal and a take-back.
 // These are skipped, naming why, where no bd runs or the store's version
 // stamp does not name it.
 @Timeout(Duration(minutes: 3))
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -752,6 +754,59 @@ void _writes({required bool journal}) {
     expect(
       [for (final row in after.cast<Json>()) row['id']],
       [for (final row in before.cast<Json>()) row['id']],
+    );
+  });
+
+  test('two creates of one id and one ref started together leave one bead, '
+      'and both name it', () async {
+    final a = await open(actor: 'station-a');
+    if (a == null) return;
+    final b = await open(actor: 'station-b');
+    if (b == null) return;
+    // Each create waits for the other, so each authority has looked for the
+    // ref and found none.
+    var arrived = 0;
+    final both = Completer<void>();
+    Future<void> hold(List<String> arguments) async {
+      if (arguments.first != 'create') return;
+      if (++arrived == 2) both.complete();
+      await both.future;
+    }
+
+    a.bd.hold = hold;
+    b.bd.hold = hold;
+    Future<AuthorityReceipt> create(_Opened o, String title) =>
+        o.authority.mutate('create-bead', {
+          'id': 'beads/t-gh41',
+          'type': o.authority.beadType,
+          'properties': {'title': title, 'external_ref': 'issue:41'},
+        }, idempotencyKey: 'race');
+
+    final receipts = await Future.wait([
+      create(a, 'as station-a read it'),
+      create(b, 'as station-b read it'),
+    ]);
+    for (final receipt in receipts) {
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      expect(
+        (receipt.results.single['resource']! as Json)['id'],
+        url('t-gh41'),
+      );
+    }
+    for (final o in [a, b]) {
+      expect(o.bd.writes, hasLength(1));
+      expect(o.bd.writes.single.take(2), ['create', '--id=t-gh41']);
+    }
+    final rows = (await human(store!, bdListArguments))! as List<Object?>;
+    final made = rows.cast<Json>().where(
+      (row) => row['external_ref'] == 'issue:41',
+    );
+    expect(made, hasLength(1));
+    expect(made.single['id'], 't-gh41');
+    expect(
+      made.single['title'],
+      anyOf('as station-a read it', 'as station-b read it'),
     );
   });
 

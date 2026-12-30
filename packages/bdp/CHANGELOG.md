@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- A create through the bd authority may name its bead's id (bdd-8qx,
+  `the-bd-authority-takes-a-creates-id-and-finds-the-bead-another-writer-made`,
+  accepted). It rides the one `bd create` as `--id`. When bd refuses it because
+  another writer made the bead of that id under the same external ref since the
+  read before the create, the second writer gets that bead, written to no
+  further; it fails `unconfirmed` when the bead lacks a named blocker. An id
+  held under another ref, or whose bead has left the store, is
+  `identity-taken`. A create with no id is unchanged, and a gate's create still
+  names none.
+
 ## 0.1.0-dev.9
 
 - The bd authority renews its actor's claim, and takes back lapsed claims
