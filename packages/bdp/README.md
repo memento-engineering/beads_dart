@@ -519,18 +519,33 @@ with the change that closes the bead; and any other property. A patch that
 changes nothing, and names no metadata key, makes no call.
 
 A create names the Type `<scope>types/bead` (else `type-not-installed`),
-supplies no `id` (bd allocates it), carries a non-empty text `title` and only
+may carry an `id`, carries a non-empty text `title` and only
 `description`, `design`, `acceptance_criteria`, `notes`, `assignee`,
 `priority` (2 by default), `issue_type` (`task` by default), `external_ref`,
 `metadata` and `blocked_by`. Its external ref is its `external_ref`, or
 `bdp:<idempotency key>:<operation name>`, the operation's index standing for
 a name it does not declare. A bead the read before it serves under that ref
 is the bead, created no second time; two are `identity-taken`. Otherwise it
-is one `bd create --title= --type= --priority= [--description= --design=
+is one `bd create [--id=<id>] --title= --type= --priority= [--description= --design=
 --acceptance= --assignee= --notes= --deps=blocked-by:<id>,...]
 --external-ref=<ref> --json`, and a non-empty `metadata` is then one
 `bd update --metadata=@<file> --json -- <id>` merging it through the same
 private temporary file, objects and lists allowed.
+
+A create's `id` is `beads/<bd id>` or the bead's URL, and rides the create as
+`--id=<bd id>`; with none, bd allocates one. An id of more than one segment,
+one whose bd id begins with `-` or holds white space or a comma, and one not
+spelled as the bead is served are `validation-failed` before any call
+(`refused`). `--force` is never passed, so bd refuses an id of another prefix.
+The look-up by external ref comes first whatever the id. An id that a read
+serves under another ref, or whose bead has left the store while this authority
+was open, is `identity-taken`. When bd refuses the create, one whole read
+decides, and bd's words do not. A bead of that id under the same ref is
+the bead another writer made, and is the answer: it
+is not written to and is compared only for the blockers named, `unconfirmed`
+when it lacks one. Anything else is bd's own refusal. A create that two writers
+may both make needs an `external_ref` they share, since the default one holds
+the idempotency key.
 
 `blocked_by` is the bd ids of the beads the create is blocked by, a list of
 non-empty texts holding no comma, no id twice. No read serves it. Its ids
@@ -549,7 +564,7 @@ A create whose `issue_type` is `gate` is a gate's create. It carries exactly
 of the bead it holds) and `reason`, each a non-empty text; any other
 property, or a missing one (`blocked_by` among them), is
 `validation-failed`, and `blocks`, `reason` and `await_id` are refused on any
-other create. A gate the read before it
+other create. A gate's create carries no `id`. A gate the read before it
 serves under that `await_id`, open or closed, is the gate, and no call runs;
 two are `identity-taken`; a `blocks` bead the read does not serve is
 `resource-not-found`. Otherwise it is one `bd gate create --blocks=<work>
