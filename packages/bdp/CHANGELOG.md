@@ -3,7 +3,7 @@
 ## Unreleased
 
 - A create through the bd authority may name its bead's id (bdd-8qx,
-  `a-create-through-the-bd-authority-may-name-its-beads-id-and-finds-the-bead-another-writer-made`,
+  `the-bd-authority-takes-a-creates-id-and-finds-the-bead-another-writer-made`,
   accepted). It rides the one `bd create` as `--id`. When bd refuses it because
   another writer made the bead of that id under the same external ref since the
   read before the create, the second writer gets that bead, written to no
