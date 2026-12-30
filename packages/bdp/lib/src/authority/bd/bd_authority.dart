@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -79,8 +80,10 @@ import 'bd_writes.dart';
 /// take-back opens each bead it takes back and takes its assignee off,
 /// outside the Scope's mutations and with no receipt. The release patch gives
 /// back only the actor's own claim; [reclaimLapsed] alone gives back
-/// another's, and only once bd finds its lease lapsed. Both share the queue
-/// of the reads and writes.
+/// another's, and only once bd finds its lease lapsed. A take-back shares the
+/// queue of the reads and writes, because it changes beads. A renewal runs its
+/// `bd heartbeat` beside that queue, at most four at once, so neither waits
+/// for the other; only the whole read that judges a refused one is queued.
 final class BdScopeAuthority
     with AuthorityLocalScope
     implements AuthorityScope {
@@ -241,6 +244,20 @@ final class BdScopeAuthority
   DateTime? _lastWhole;
   Future<void> _tail = Future.value();
 
+  /// How many `bd heartbeat` calls run at once: enough that a station's many
+  /// claims are renewed well inside a minute, and few enough that a store's
+  /// server does not meet one process for each claim at the same moment.
+  static const _renewalsAtOnce = 4;
+
+  /// How many of the [_renewalsAtOnce] places are taken.
+  int _renewing = 0;
+
+  /// The renewals waiting for a place, first asked first.
+  final Queue<Completer<void>> _awaitingPlace = Queue();
+
+  /// The end of each renewal asked for and not yet answered; none throws.
+  final Set<Future<void>> _renewals = {};
+
   /// The properties of each served bead, by bd id.
   Map<String, JsonMap> _served = {};
 
@@ -300,20 +317,57 @@ final class BdScopeAuthority
   /// [BdClaimLost] though the actor still holds the bead. So a caller claims
   /// and renews under one spelling.
   ///
-  /// The call waits for the polls, reads and write confirmations queued
-  /// before it, so a caller renews well inside the lease. An [id] holding NUL
-  /// is refused by the CLI with an [ArgumentError] before anything runs.
+  /// The `bd heartbeat` runs beside the queue of the reads and writes, so it
+  /// waits for none of them and none waits for it. At most four run at once;
+  /// a further one starts when an earlier one ends, in the order they were
+  /// asked for. The whole read after a refusal, and the judgment over it, take
+  /// their turn in the queue. A renewal asked for beside the claim it renews
+  /// may run before that claim and be refused, so a caller awaits its claim
+  /// first, and renews well inside the lease. An [id] holding NUL is refused
+  /// by the CLI with an [ArgumentError] before anything runs.
   @effect
-  Future<BdClaimRenewal> renewClaim(String id) => _serial(() async {
-    if (_noLeaseCall case final why?) return BdClaimRenewalFailed(why);
+  Future<BdClaimRenewal> renewClaim(String id) {
+    final renewal = _renew(id);
+    final ended = _settled(renewal);
+    _renewals.add(ended);
+    unawaited(ended.whenComplete(() => _renewals.remove(ended)));
+    return renewal;
+  }
+
+  /// Runs one renewal: its `bd heartbeat` in one of the [_renewalsAtOnce]
+  /// places, and the judgment of a refused one in the queue.
+  @effect
+  Future<BdClaimRenewal> _renew(String id) async {
+    if (_renewing < _renewalsAtOnce) {
+      _renewing++;
+    } else {
+      final place = Completer<void>();
+      _awaitingPlace.add(place);
+      await place.future;
+    }
     final BdOutput output;
     try {
+      if (_noLeaseCall case final why?) return BdClaimRenewalFailed(why);
       output = await _bd.run(bdHeartbeatArguments(id));
     } on BdFailure catch (failure) {
       return BdClaimRenewalFailed(failure.message);
+    } finally {
+      // A place given up goes straight to the first renewal waiting for one,
+      // so a renewal asked for meanwhile cannot take it.
+      if (_awaitingPlace.isEmpty) {
+        _renewing--;
+      } else {
+        _awaitingPlace.removeFirst().complete();
+      }
     }
     if (output.exitCode == 0) return const BdClaimRenewed();
-    final refusal = bdExplain(output);
+    return _serial(() => _judgeRefused(id, bdExplain(output)));
+  }
+
+  /// Takes the one whole read that tells what bd's [refusal] to renew the
+  /// claim of [id] means, and answers it.
+  @effect
+  Future<BdClaimRenewal> _judgeRefused(String id, String refusal) async {
     if (await _readAfterCall() case final why?) {
       return BdClaimRenewalFailed(
         '$refusal; and the store could not be read after it: $why',
@@ -323,7 +377,7 @@ final class BdScopeAuthority
     final held =
         bead?['status'] == 'in_progress' && bead?['assignee'] == _bd.actor;
     return held ? BdClaimRenewalFailed(refusal) : BdClaimLost(refusal);
-  });
+  }
 
   /// Takes back every claim of [holders] whose lease lapsed at least [grace]
   /// ago: one `bd reclaim`, which alone judges the lapse. The claims are
@@ -350,7 +404,8 @@ final class BdScopeAuthority
   /// [ArgumentError] before any call when it is negative, when [holders] is
   /// empty, and when a holder is blank or holds a comma, a double quote, a
   /// line break or NUL: bd could then take back claims of holders nobody
-  /// named. Like [renewClaim], it waits for whatever is queued before it.
+  /// named. Unlike the heartbeat of a [renewClaim], it waits for whatever is
+  /// queued before it, because it changes beads.
   @effect
   Future<BdReclaim> reclaimLapsed({
     required Duration grace,
@@ -386,14 +441,17 @@ final class BdScopeAuthority
     return _closed ? 'the authority is closed' : _unavailable;
   }
 
-  /// Stops reading the store, waits for the read or write in flight, then
-  /// ends every live [watch] stream and drops the projection.
+  /// Stops reading the store, waits for the renewals and the read or write in
+  /// flight, then ends every live [watch] stream and drops the projection. A
+  /// renewal still waiting to start answers [BdClaimRenewalFailed] and runs
+  /// nothing.
   @override
   @effect
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
     _timer?.cancel();
+    await Future.wait(_renewals);
     await _serial(() async {});
     _projection.close();
   }
@@ -557,7 +615,9 @@ final class BdScopeAuthority
     return (records: records, floor: null);
   }
 
-  /// Runs [task] after every task queued before it.
+  /// Runs [task] after every task queued before it. Every bd call but the
+  /// `bd heartbeat` of a renewal is made inside a task and awaited before the
+  /// next, since the [BdCli] keeps no order of its own.
   @effect
   Future<T> _serial<T>(Future<T> Function() task) {
     final call = _after(_tail, task);
