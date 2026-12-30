@@ -1,5 +1,6 @@
 // BdProcessCli's bound: a bd that answered while the caller's event loop was
-// held past it wins, and one that never answers is killed.
+// held past it wins, and one that never answers is killed. Its calls may
+// overlap.
 @TestOn('posix')
 library;
 
@@ -94,6 +95,28 @@ void main() {
     final pid = (await File('${fake.dir.path}/pid').readAsString()).trim();
     final alive = await Process.run('kill', ['-0', pid]);
     expect(alive.exitCode, isNot(0), reason: 'bd $pid outlived its call');
+  });
+
+  test('two calls run at the same time', () async {
+    // The list ends only once the heartbeat has run, so a runner that queued
+    // them would kill the list at its bound.
+    final fake = await _fake(
+      r'case "$1" in'
+      '\n'
+      r'heartbeat) : > "$PWD/beat"; printf renewed ;;'
+      '\n'
+      r'list) while [ ! -e "$PWD/beat" ]; do sleep 0.05; done; printf listed ;;'
+      '\n'
+      'esac',
+    );
+    final cli = fake.cli(
+      const Duration(seconds: 10),
+      const Duration(seconds: 1),
+    );
+    final list = cli.run(['list']);
+    final heartbeat = cli.run(['heartbeat']);
+    expect((await list).stdout, 'listed');
+    expect((await heartbeat).stdout, 'renewed');
   });
 
   test('a call that finishes inside its bound is returned as it is', () async {

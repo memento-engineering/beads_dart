@@ -35,6 +35,10 @@ final class FakeBd implements BdCli {
   /// the JSON it held, in order.
   final List<({String path, Object? metadata})> metadataFiles = [];
 
+  /// Keeps a recorded call back until the future it answers completes; null
+  /// keeps none.
+  Future<void>? Function(List<String> arguments)? hold;
+
   /// Answers a call before the store does; null passes it on.
   BdOutput? Function(List<String> arguments)? intercept;
 
@@ -137,6 +141,7 @@ final class FakeBd implements BdCli {
       }
     }
     calls.add(List.of(arguments));
+    if (hold?.call(arguments) case final held?) await held;
     if (intercept?.call(arguments) case final answer?) return answer;
     return switch (arguments.first) {
       'version' => BdOutput(exitCode: 0, stdout: '$versionLine\n'),

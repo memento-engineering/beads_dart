@@ -1,5 +1,6 @@
 // The bd authority over a bd that answers from memory: no bd runs, so every
 // read, refusal and argv here holds on a host without bd.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -3202,7 +3203,10 @@ void main() {
       expect(served, isNot(contains('assignee')));
     });
 
-    test('lease calls wait for the write queued before them', () async {
+    test('a take-back waits for the write queued before it', () async {
+      bd.add('t-2');
+      put('t-2', 'in_progress', 'station-a');
+      await authority.refresh();
       final calls = bd.calls.length;
       final claim = authority.mutate('update-bead-properties', {
         'bead': _bead('t-1'),
@@ -3211,7 +3215,7 @@ void main() {
           {'op': 'replace', 'path': '/status', 'value': 'in_progress'},
         ],
       }, idempotencyKey: 'claim');
-      final renewal = authority.renewClaim('t-1');
+      final renewal = authority.renewClaim('t-2');
       final takeBack = authority.reclaimLapsed(
         grace: grace,
         holders: {'station-b'},
@@ -3219,10 +3223,182 @@ void main() {
       expect((await claim).status, 'completed');
       expect(await renewal, isA<BdClaimRenewed>());
       expect(await takeBack, reclaimed([]));
+      final verbs = [for (final call in bd.calls.skip(calls)) call.first];
+      expect(verbs.where((verb) => verb == 'heartbeat'), hasLength(1));
+      expect(verbs.where((verb) => verb != 'heartbeat'), [
+        'list',
+        'update',
+        'list',
+        'reclaim',
+      ]);
+    });
+
+    /// A completer a test holds calls with, completed once the test ends when
+    /// it has not been by then, so that closing the authority never waits.
+    Completer<void> gate() {
+      final completer = Completer<void>();
+      addTearDown(() {
+        if (!completer.isCompleted) completer.complete();
+      });
+      return completer;
+    }
+
+    /// Lets every call that can go on do so.
+    Future<void> turn() => Future<void>.delayed(Duration.zero);
+
+    /// Holds every `bd [verb]` until the completer answered completes.
+    Completer<void> holdEvery(String verb) {
+      final held = gate();
+      bd.hold = (arguments) => arguments.first == verb ? held.future : null;
+      return held;
+    }
+
+    /// Adds the beads [ids], each in progress and held by [holder], and reads
+    /// them.
+    Future<void> claimed(
+      List<String> ids, [
+      String holder = 'station-a',
+    ]) async {
+      for (final id in ids) {
+        bd.add(id);
+        put(id, 'in_progress', holder);
+      }
+      await authority.refresh();
+    }
+
+    /// Starts a write of the priority of `t-1`.
+    Future<AuthorityReceipt> write() async =>
+        authority.mutate('update-bead-properties', {
+          'bead': _bead('t-1'),
+          'change': [
+            {'op': 'replace', 'path': '/priority', 'value': 1},
+          ],
+        }, idempotencyKey: 'priority');
+
+    /// The beads of the heartbeats made since the first [calls] calls.
+    List<String> heartbeats([int calls = 0]) => [
+      for (final call in bd.calls.skip(calls))
+        if (call.first == 'heartbeat') call.last,
+    ];
+
+    test('a renewal runs and answers while a write is in flight', () async {
+      await claimed(['t-2']);
+      final held = holdEvery('update');
+      var ended = false;
+      final writing = write().whenComplete(() => ended = true);
+      await turn();
+      expect(bd.calls.last.first, 'update');
+      expect(await authority.renewClaim('t-2'), isA<BdClaimRenewed>());
+      expect(bd.calls.last.first, 'heartbeat');
+      expect(ended, isFalse);
+      held.complete();
+      expect((await writing).status, 'completed');
+    });
+
+    test('a write starts and ends while renewals are in flight', () async {
+      final ids = ['t-2', 't-3', 't-4', 't-5', 't-6'];
+      await claimed(ids);
+      final held = holdEvery('heartbeat');
+      var answered = 0;
+      final renewals = [
+        for (final id in ids)
+          authority.renewClaim(id).whenComplete(() => answered++),
+      ];
+      expect((await write()).status, 'completed');
+      expect(answered, 0);
+      held.complete();
+      expect(await Future.wait(renewals), everyElement(isA<BdClaimRenewed>()));
+    });
+
+    test('of six renewals four run at once and the others start in order as '
+        'earlier ones end', () async {
+      final ids = ['t-2', 't-3', 't-4', 't-5', 't-6', 't-7'];
+      await claimed(ids);
+      final held = {for (final id in ids) id: gate()};
+      bd.hold = (arguments) =>
+          arguments.first == 'heartbeat' ? held[arguments.last]!.future : null;
+      final calls = bd.calls.length;
+      final renewals = {for (final id in ids) id: authority.renewClaim(id)};
+      await turn();
+      expect(heartbeats(calls), ids.take(4));
+      held['t-3']!.complete();
+      await turn();
+      expect(heartbeats(calls), ids.take(5));
+      held['t-2']!.completeError(const BdFailure('heartbeat', 'gone'));
+      expect(await renewals['t-2'], failed('gone'));
+      await turn();
+      expect(heartbeats(calls), ids);
+      for (final id in ids.skip(2)) {
+        held[id]!.complete();
+      }
+      for (final id in ids.skip(1)) {
+        expect(await renewals[id], isA<BdClaimRenewed>(), reason: id);
+      }
+    });
+
+    test('a refused renewal is judged after the write in flight, and holds no '
+        'place meanwhile', () async {
+      final refused = ['t-2', 't-3', 't-4', 't-5'];
+      await claimed(refused, 'station-b');
+      await claimed(['t-6']);
+      final held = holdEvery('update');
+      final calls = bd.calls.length;
+      final writing = write();
+      await turn();
+      final renewals = [for (final id in refused) authority.renewClaim(id)];
+      expect(await authority.renewClaim('t-6'), isA<BdClaimRenewed>());
       expect(
         [for (final call in bd.calls.skip(calls)) call.first],
-        ['list', 'update', 'list', 'heartbeat', 'reclaim'],
+        ['list', 'update', for (var i = 0; i < 5; i++) 'heartbeat'],
       );
+      final lists = bd.lists;
+      held.complete();
+      expect((await writing).status, 'completed');
+      final answers = await Future.wait(renewals);
+      for (final (i, id) in refused.indexed) {
+        expect(
+          answers[i],
+          lost('heartbeat $id: issue already claimed by station-b'),
+        );
+      }
+      expect(bd.lists, lists + 5);
+    });
+
+    test('close waits for the renewals in flight, and one still waiting runs '
+        'nothing', () async {
+      await claimed(['t-2'], 'station-b');
+      await claimed(['t-3', 't-4', 't-5', 't-6']);
+      final held = holdEvery('heartbeat');
+      final calls = bd.calls.length;
+      final lists = bd.lists;
+      final answers = <String, BdClaimRenewal>{};
+      for (final id in ['t-2', 't-3', 't-4', 't-5', 't-6']) {
+        unawaited(
+          authority.renewClaim(id).then((answer) => answers[id] = answer),
+        );
+      }
+      var closed = false;
+      final closing = authority.close().whenComplete(() => closed = true);
+      await turn();
+      expect(closed, isFalse);
+      held.complete();
+      await closing;
+      expect(answers, hasLength(5));
+      expect(
+        answers['t-2'],
+        failed(
+          allOf(
+            contains('issue already claimed by station-b'),
+            contains('the authority is closed'),
+          ),
+        ),
+      );
+      for (final id in ['t-3', 't-4', 't-5']) {
+        expect(answers[id], isA<BdClaimRenewed>(), reason: id);
+      }
+      expect(answers['t-6'], failed('the authority is closed'));
+      expect(heartbeats(calls), ['t-2', 't-3', 't-4', 't-5']);
+      expect(bd.lists, lists);
     });
 
     test('a closed authority and one with no named actor make no lease '

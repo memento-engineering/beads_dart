@@ -145,6 +145,73 @@ void main() {
     }
   });
 
+  test('the comments that say in what order bd calls run name the renewal '
+      'beside the queue and the runner without one', () {
+    String source(String name) =>
+        File('${_package.path}/lib/src/authority/bd/$name').readAsStringSync();
+    final authority = source('bd_authority.dart');
+    final cli = source('bd_cli.dart');
+    for (final (text, declaration, words) in [
+      (authority, 'final class BdScopeAuthority', ['beside that queue']),
+      (
+        authority,
+        'Future<BdClaimRenewal> renewClaim(',
+        ['beside the queue', 'At most four'],
+      ),
+      (
+        authority,
+        'Future<BdReclaim> reclaimLapsed(',
+        ['Unlike the heartbeat of a [renewClaim]'],
+      ),
+      (cli, 'final class BdProcessCli', ['at once', 'may overlap', 'awaits']),
+      (
+        cli,
+        'Future<BdOutput> run(List<String> arguments) {',
+        ['at once', 'may overlap', 'awaits'],
+      ),
+      (
+        cli,
+        'Future<BdOutput> run(List<String> arguments);',
+        ['while an earlier call still runs'],
+      ),
+    ]) {
+      final comment = _commentAbove(text, declaration);
+      for (final word in words) {
+        expect(comment, contains(word), reason: declaration);
+      }
+    }
+    final prose = cli.replaceAll('///', ' ').replaceAll(RegExp(r'\s+'), ' ');
+    expect(prose, isNot(contains('one at a time')));
+    expect(prose, isNot(contains('every call made before it')));
+  });
+
+  test('the README and the changelog say which lease call waits and which '
+      'calls overlap', () {
+    String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');
+    String file(String name) =>
+        File('${_package.path}/$name').readAsStringSync();
+    final readme = prose(file('README.md'));
+    for (final words in [
+      'A take-back waits for the reads and writes queued before it',
+      'The `bd heartbeat` of a renewal does not',
+      'at most four at once',
+    ]) {
+      expect(readme, contains(words));
+    }
+    // The entry alone, under whatever heading a release has given it.
+    final entry = prose(
+      file('CHANGELOG.md')
+          .split(RegExp(r'^(?=- |## )', multiLine: true))
+          .singleWhere((part) => part.contains('(bdd-e84)')),
+    );
+    for (final words in [
+      'renews claims beside its queue',
+      '`BdProcessCli` no longer runs its calls one at a time',
+    ]) {
+      expect(entry, contains(words));
+    }
+  });
+
   test('no file under lib/ or bin/ runs a process synchronously', () {
     final offenders = [
       for (final file in [..._dartFiles('lib'), ..._dartFiles('bin')])
