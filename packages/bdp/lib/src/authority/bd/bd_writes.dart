@@ -99,6 +99,12 @@ const bdRefTakenTitle = 'More than one bead holds the external ref';
 /// A gate's create whose key more than one gate holds.
 const bdGateTakenTitle = 'More than one gate is held under the key';
 
+/// A create whose id names a bead under another external ref, or none.
+const bdIdTakenTitle = 'Another bead holds the id';
+
+/// A create whose id is that of a bead that has left the store.
+const bdIdLeftTitle = "The id's bead has left the store";
+
 /// An expected revision the bead is no longer at: nothing was written.
 const bdMovedTitle = 'Resource is not at the expected revision';
 
@@ -131,8 +137,9 @@ enum BdWriteFailure {
   /// The bead moved past the expected revision; nothing was written.
   moved,
 
-  /// bd took the write and the whole reads after it never served it; the
-  /// instance is the bead's URL.
+  /// bd took the write and the whole reads after it never served it, or the
+  /// bead another writer made under a create's id lacks a blocker the create
+  /// named; the instance is the bead's URL.
   unconfirmed,
 
   /// A create stood and the merge of its metadata did not; the instance is
@@ -140,8 +147,8 @@ enum BdWriteFailure {
   stood,
 
   /// Anything else: a bead the read does not serve, a key or ref two beads
-  /// hold, a Type not installed, a bd that could not be run, a create that
-  /// named no bead.
+  /// hold, an id already taken, a Type not installed, a bd that could not be
+  /// run, a create that named no bead.
   failed,
 }
 

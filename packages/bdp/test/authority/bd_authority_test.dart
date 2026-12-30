@@ -1380,6 +1380,15 @@ void main() {
       },
     );
 
+    /// What [receipt]'s problem was, as a client reads it.
+    ({BdWriteFailure kind, String message, String? instance}) failureOf(
+      AuthorityReceipt receipt,
+    ) {
+      expect(receipt.status, 'failed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
+    }
+
     /// A create of a bead titled `mine` under `issue:1`, naming [id], the
     /// bead `t-mine` by default.
     Future<AuthorityReceipt> createMine({
@@ -1466,13 +1475,9 @@ void main() {
     /// Holds that a create naming [id] is refused before any write.
     Future<void> expectIdRefused(String id) async {
       final receipt = await createMine(id: id, key: 'k${id.hashCode}');
-      final failure = bdWriteFailureOf(
-        ProblemDetails.fromJson(receipt.problem),
-      );
-      expect(failure.kind, BdWriteFailure.refused, reason: id);
+      expect(failureOf(receipt).kind, BdWriteFailure.refused, reason: id);
       expect(receipt.problem!['code'], 'validation-failed', reason: id);
       expect(receipt.problem!['pointer'], '/id', reason: id);
-      expectSchema(receipt.json, 'mutationReceipt');
       expect(bd.writes, isEmpty, reason: id);
     }
 
@@ -1510,6 +1515,254 @@ void main() {
       expect(receipt.problem!['code'], 'validation-failed');
       expect(receipt.problem!['pointer'], '/id');
       expect(bd.writes, isEmpty);
+    });
+
+    /// Another writer adds the bead `t-mine`, titled `theirs`, under [ref]
+    /// as bd runs the create, so bd refuses it.
+    void comesInBetween({String? ref = 'issue:1', Json also = const {}}) {
+      bd.intercept = (arguments) {
+        if (arguments.first == 'create') {
+          bd.add(
+            't-mine',
+            title: 'theirs',
+            also: {'external_ref': ?ref, ...also},
+          );
+        }
+        return null;
+      };
+    }
+
+    /// Holds that [receipt] failed `identity-taken` at `/id`, naming the id,
+    /// [held] and the create's own ref.
+    void expectIdTaken(AuthorityReceipt receipt, String held) {
+      expect(failureOf(receipt).kind, BdWriteFailure.failed);
+      expect(receipt.problem!['code'], 'identity-taken');
+      expect(receipt.problem!['pointer'], '/id');
+      expect(
+        receipt.problem!['detail'],
+        allOf(contains('t-mine'), contains(held), contains('issue:1')),
+      );
+    }
+
+    test('a create bd refuses because another writer made its id answers '
+        'that bead and writes nothing more', () async {
+      comesInBetween();
+      final lists = bd.lists;
+      final receipt = await createMine(
+        properties: {
+          'metadata': {'k': 'v'},
+        },
+      );
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      expect(receipt.results.single['outcome'], 'created');
+      expect(
+        (receipt.results.single['resource']! as Json)['id'],
+        _bead('t-mine'),
+      );
+      expect(bd.writes, hasLength(1));
+      expect(bd.writes.single.first, 'create');
+      expect(bd.lists, lists + 2);
+      expect(bd.row('t-mine')['title'], 'theirs');
+      expect(bd.row('t-mine'), isNot(contains('metadata')));
+    });
+
+    test('a create that finds the bead of another writer without a named '
+        'blocker fails unconfirmed and writes nothing more', () async {
+      comesInBetween();
+      final failure = failureOf(
+        await createMine(
+          properties: {
+            'blocked_by': ['t-1'],
+          },
+        ),
+      );
+      expect(failure.kind, BdWriteFailure.unconfirmed);
+      expect(failure.instance, _bead('t-mine'));
+      expect(failure.message, contains('the dependency on t-1'));
+      expect(bd.writes, hasLength(1));
+    });
+
+    test('a create that finds the bead of another writer with its named '
+        'blocker completes', () async {
+      comesInBetween(
+        also: {
+          'dependencies': [
+            {'issue_id': 't-mine', 'depends_on_id': 't-1', 'type': 'blocks'},
+          ],
+          'dependency_count': 1,
+        },
+      );
+      final receipt = await createMine(
+        properties: {
+          'blocked_by': ['t-1'],
+        },
+      );
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(bd.writes, hasLength(1));
+    });
+
+    for (final (ref, held) in <(String?, String)>[
+      ('issue:9', 'issue:9'),
+      (null, 'no external ref'),
+    ]) {
+      test('a create whose id the read before it serves under another ref is '
+          'identity-taken with no bd call ($held)', () async {
+        bd.add('t-mine', also: {'external_ref': ?ref});
+        expectIdTaken(await createMine(), held);
+        expect(bd.writes, isEmpty);
+      });
+
+      test('a create whose id only the read after the refusal serves under '
+          'another ref is identity-taken ($held)', () async {
+        comesInBetween(ref: ref);
+        expectIdTaken(await createMine(), held);
+        expect(bd.writes, hasLength(1));
+      });
+    }
+
+    for (final id in ['t-mine', 't-theirs']) {
+      test('a create whose ref is already served merges its metadata into '
+          'that bead, whatever its id ($id)', () async {
+        bd.add(id, title: 'mine', also: {'external_ref': 'issue:1'});
+        final receipt = await createMine(
+          properties: {
+            'metadata': {'k': 'v'},
+          },
+        );
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expect((receipt.results.single['resource']! as Json)['id'], _bead(id));
+        expect(bd.writes, [
+          ['update', _fileArgument, '--json', '--', id],
+        ]);
+        expect(bd.row(id)['metadata'], {'k': 'v'});
+      });
+
+      test('a create whose ref is already served under another title fails '
+          'unconfirmed, whatever its id ($id)', () async {
+        bd.add(id, title: 'theirs', also: {'external_ref': 'issue:1'});
+        final slow = await _open(
+          bd,
+          interval: const Duration(milliseconds: 5),
+          within: const Duration(milliseconds: 30),
+        );
+        addTearDown(slow.close);
+        final failure = failureOf(await createMine(through: slow));
+        expect(failure.kind, BdWriteFailure.unconfirmed);
+        expect(failure.instance, _bead(id));
+        expect(bd.calls.where((call) => call.first == 'create'), isEmpty);
+      });
+    }
+
+    for (final restarted in [false, true]) {
+      test('a create carrying an id whose merge failed merges on a retry and '
+          'creates no second bead'
+          '${restarted ? ', after a restart' : ''}', () async {
+        var failing = true;
+        bd.intercept = (arguments) {
+          if (failing && arguments.first == 'update') {
+            failing = false;
+            return BdOutput(
+              exitCode: 1,
+              stdout: jsonEncode({'error': 'injected merge failure'}),
+            );
+          }
+          return null;
+        };
+        const properties = {
+          'metadata': {'k': 'v'},
+        };
+        final failed = await createMine(properties: properties);
+        expect(failureOf(failed).kind, BdWriteFailure.stood);
+        var through = authority;
+        if (restarted) {
+          through = await _open(bd);
+          addTearDown(through.close);
+        }
+        final retried = await createMine(
+          properties: properties,
+          key: restarted ? 'm2' : 'm1',
+          through: through,
+        );
+        expect(retried.status, 'completed', reason: '${retried.json}');
+        expect(bd.calls.where((call) => call.first == 'create'), hasLength(1));
+        expect(bd.row('t-mine')['metadata'], {'k': 'v'});
+      });
+    }
+
+    for (final refreshed in [true, false]) {
+      test('a create whose id left an earlier read is identity-taken before '
+          'any write${refreshed ? '' : ', the read before it'}', () async {
+        bd.add('t-mine');
+        await authority.refresh();
+        bd.remove('t-mine');
+        if (refreshed) await authority.refresh();
+        final receipt = await createMine();
+        expect(receipt.problem!['code'], 'identity-taken');
+        expect(receipt.problem!['pointer'], '/id');
+        expect(
+          receipt.problem!['detail'],
+          allOf(contains('t-mine'), contains('never reuses an identity')),
+        );
+        expect(bd.writes, isEmpty);
+      });
+    }
+
+    test('a create carrying an id that bd refuses for another reason fails in '
+        'the words of bd', () async {
+      /// Holds that [receipt] carries bd's refusal, [words], after one write.
+      void expectRejected(AuthorityReceipt receipt, String words) {
+        final failure = failureOf(receipt);
+        expect(failure.kind, BdWriteFailure.rejected);
+        expect(failure.message, words);
+        expect(bd.writes, hasLength(1));
+        bd.calls.clear();
+      }
+
+      expectRejected(
+        await createMine(id: _bead('other-1'), key: 'r1'),
+        'issue ID other-1 does not match the prefix t',
+      );
+
+      bd.add('t-2', title: 'second');
+      bd.intercept = (arguments) {
+        if (arguments.first == 'create') bd.remove('t-2');
+        return null;
+      };
+      expectRejected(
+        await createMine(
+          properties: {
+            'blocked_by': ['t-2'],
+          },
+          key: 'r2',
+        ),
+        'validation failed: create: dependency target does not exist: '
+        'issue t-2 not found: not found',
+      );
+
+      var refused = false;
+      bd.intercept = (arguments) {
+        if (arguments.first == 'create') {
+          refused = true;
+          return BdOutput(exitCode: 1, stdout: jsonEncode({'error': 'boom'}));
+        }
+        return refused && arguments.first == 'list'
+            ? const BdOutput(exitCode: 1, stderr: 'the store is gone')
+            : null;
+      };
+      expectRejected(await createMine(key: 'r3'), 'boom');
+    });
+
+    test('a create carrying an id over a bd that cannot run takes no read '
+        'after it', () async {
+      bd.intercept = (arguments) => arguments.first == 'create'
+          ? throw const BdFailure('create', 'bd is not there')
+          : null;
+      final lists = bd.lists;
+      final failure = failureOf(await createMine());
+      expect(failure.kind, BdWriteFailure.failed);
+      expect(failure.message, 'bd is not there');
+      expect(bd.lists, lists + 1);
     });
 
     test('a write bd never serves back is failed revision-mismatch, '
@@ -1563,15 +1816,6 @@ void main() {
         reason: 'the confirming reads ran every few milliseconds',
       );
     });
-
-    /// What [receipt]'s problem was, as a client reads it.
-    ({BdWriteFailure kind, String message, String? instance}) failureOf(
-      AuthorityReceipt receipt,
-    ) {
-      expect(receipt.status, 'failed', reason: '${receipt.json}');
-      expectSchema(receipt.json, 'mutationReceipt');
-      return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
-    }
 
     test('a reasonless close bd refuses for its blockers is rejected, carrying '
         "bd 1.3.2's own words whole", () async {

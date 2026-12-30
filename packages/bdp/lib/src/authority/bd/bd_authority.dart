@@ -66,7 +66,9 @@ import 'bd_writes.dart';
 /// `bd_writes.dart` plans for it, and is confirmed by whole reads taken
 /// after it, every [confirmInterval] until the store holds every field the
 /// write authored or [within] elapses. Reads and writes share one queue, so
-/// no poll runs between a write's read before it and its read-back.
+/// no poll runs between a write's read before it and its read-back. A create
+/// that carries an id and that bd refuses takes one whole read, and answers
+/// the bead another writer made under that id and its external ref.
 ///
 /// **Leases.** A claim carries a lease its holder must move forward. Two
 /// methods beside the Scope's own serve a host in the same process:
@@ -1324,7 +1326,14 @@ final class BdScopeAuthority
     if (found.isNotEmpty) {
       id = found.single;
     } else {
-      final output = await _call(plan.create, operation);
+      final asked = plan.id;
+      if (asked != null) _refuseTaken(operation, asked, plan.ref);
+      final output = await _ran(plan.create);
+      if (output.exitCode != 0) {
+        final refusal = _refusal(output, operation);
+        if (asked == null) throw refusal;
+        return _madeByAnother(operation, plan, asked, refusal);
+      }
       final created = _createdId(output);
       if (created == null) {
         throw _Failed(
@@ -1362,6 +1371,86 @@ final class BdScopeAuthority
       }
     }
     await _confirm(id, _one(plan.differing));
+    return id;
+  }
+
+  /// Fails [operation] when the create under [ref] may not ask bd for [id]:
+  /// its bead has left a read, or a read serves it, which the look-up by
+  /// [ref] found to be under another external ref.
+  @effect
+  void _refuseTaken(CreateBead operation, String id, String ref) {
+    if (_withheld.contains(id)) {
+      throw _Failed(
+        AuthorityProblem(
+          'identity-taken',
+          title: bdIdLeftTitle,
+          detail:
+              'the bead of id $id has left the store, and a Scope never '
+              'reuses an identity',
+          pointer: '${operation.pointer}/id',
+        ),
+      );
+    }
+    if (_served[id] case final bead?) throw _idTaken(operation, id, bead, ref);
+  }
+
+  /// What a create under [ref] fails with when [bead], held under [id], is
+  /// not under that ref.
+  static _Failed _idTaken(
+    CreateBead operation,
+    String id,
+    JsonMap bead,
+    String ref,
+  ) {
+    final held = switch (bead['external_ref']) {
+      final String other when other.isNotEmpty => 'external ref $other',
+      _ => 'no external ref',
+    };
+    return _Failed(
+      AuthorityProblem(
+        'identity-taken',
+        title: bdIdTakenTitle,
+        detail:
+            'bd holds $id under $held, and the create of $id is under '
+            'external ref $ref',
+        pointer: '${operation.pointer}/id',
+      ),
+    );
+  }
+
+  /// What follows bd's [refusal] of the create of [id]: one whole read, never
+  /// bd's words, says whether another writer made that bead under the
+  /// create's external ref since the read before it.
+  ///
+  /// Answers [id] when it did, writing nothing to the bead and comparing
+  /// nothing but the blockers the create named. Throws [refusal] when the
+  /// read cannot be taken or serves no bead of [id].
+  @effect
+  Future<String> _madeByAnother(
+    CreateBead operation,
+    BdCreatePlan plan,
+    String id,
+    _Failed refusal,
+  ) async {
+    if (await _readAfterCall() != null) throw refusal;
+    final bead = _served[id];
+    if (bead == null) throw refusal;
+    if (bead['external_ref'] != plan.ref) {
+      throw _idTaken(operation, id, bead, plan.ref);
+    }
+    final missing = plan.unblocked(bead);
+    if (missing.isNotEmpty) {
+      throw _Failed(
+        AuthorityProblem(
+          'revision-mismatch',
+          title: bdUnconfirmedTitle,
+          detail:
+              'another writer made $id under external ref ${plan.ref}, and it '
+              'does not hold ${missing.join(', ')}',
+          instance: _beadUrl(id),
+        ),
+      );
+    }
     return id;
   }
 
@@ -1454,9 +1543,17 @@ final class BdScopeAuthority
   /// refuses it.
   @effect
   Future<BdOutput> _call(List<String> call, Operation operation) async {
-    final BdOutput output;
+    final output = await _ran(call);
+    if (output.exitCode != 0) throw _refusal(output, operation);
+    return output;
+  }
+
+  /// What bd printed for [call], whatever it exited with; fails when bd did
+  /// not run.
+  @effect
+  Future<BdOutput> _ran(List<String> call) async {
     try {
-      output = await _bd.run(call);
+      return await _bd.run(call);
     } on BdFailure catch (failure) {
       throw _Failed(
         AuthorityProblem(
@@ -1466,21 +1563,22 @@ final class BdScopeAuthority
         ),
       );
     }
-    if (output.exitCode != 0) {
-      final explained = bdExplain(output);
-      throw _Failed(
-        AuthorityProblem(
-          'validation-failed',
-          title: bdRejectedTitle,
-          detail: explained,
-          pointer: operation.pointer.isEmpty ? null : operation.pointer,
-          diagnostics: [
-            {'message': explained},
-          ],
-        ),
-      );
-    }
-    return output;
+  }
+
+  /// What [operation] fails with when bd refused its call, printing [output].
+  static _Failed _refusal(BdOutput output, Operation operation) {
+    final explained = bdExplain(output);
+    return _Failed(
+      AuthorityProblem(
+        'validation-failed',
+        title: bdRejectedTitle,
+        detail: explained,
+        pointer: operation.pointer.isEmpty ? null : operation.pointer,
+        diagnostics: [
+          {'message': explained},
+        ],
+      ),
+    );
   }
 
   /// [differing] over the bead it confirms alone.
