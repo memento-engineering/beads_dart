@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.10
 
 - The bd authority renews claims beside its queue (bdd-e84). The `bd heartbeat`
   of a `renewClaim` no longer waits for the reads and writes, nor they for it;
