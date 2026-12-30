@@ -526,9 +526,9 @@ may carry an `id`, carries a non-empty text `title` and only
 `bdp:<idempotency key>:<operation name>`, the operation's index standing for
 a name it does not declare. A bead the read before it serves under that ref
 is the bead, created no second time; two are `identity-taken`. Otherwise it
-is one `bd create [--id=<id>] --title= --type= --priority= [--description= --design=
---acceptance= --assignee= --notes= --deps=blocked-by:<id>,...]
---external-ref=<ref> --json`, and a non-empty `metadata` is then one
+is one `bd create [--id=<id>] --title= --type= --priority=
+[--description= --design= --acceptance= --assignee= --notes=
+--deps=blocked-by:<id>,...] --external-ref=<ref> --json`, and a non-empty `metadata` is then one
 `bd update --metadata=@<file> --json -- <id>` merging it through the same
 private temporary file, objects and lists allowed.
 
