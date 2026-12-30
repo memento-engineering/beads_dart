@@ -606,11 +606,11 @@ HTTP.
 | `reclaimLapsed(grace:, holders:)` | `bd reclaim --older-than=<n>s --assignee=<holder> ... --json`, one `--assignee` for each holder | `BdReclaimed`, with each bead's id and previous owner; or `BdReclaimFailed`, with why |
 
 A renewal that succeeds changes nothing served and takes no read. One that bd
-refuses is judged by one whole read, never by bd's text: the claim is lost
-when the read shows the bead gone, not `in_progress` or held by anybody but
-the actor. The renewal failed, and the claim is not known to be lost, when
-the read still shows the actor holding the bead, when the read cannot be
-taken, and when bd did not run.
+refuses is judged by one whole read, which waits its turn among the reads and
+writes, and never by bd's text: the claim is lost when the read shows the bead
+gone, not `in_progress` or held by anybody but the actor. The renewal failed,
+and the claim is not known to be lost, when the read still shows the actor
+holding the bead, when the read cannot be taken, and when bd did not run.
 
 A take-back takes back only the claims of the holders it is given whose lease
 lapsed at least `grace` ago, which bd alone judges. It changes the `status`
@@ -624,9 +624,14 @@ is blank or holds a comma, a double quote, a line break or NUL.
 was taken back: the next whole read serves whatever bd did, and a repeated
 call takes back only what is still held and lapsed.
 
-Both wait for the reads and writes queued before them, so a caller renews
-well inside the lease. A closed authority, and one whose actor is empty,
-answers failed to both and runs nothing.
+A take-back waits for the reads and writes queued before it, because it
+changes beads. The `bd heartbeat` of a renewal does not, and none of them waits
+for it: it runs beside them, at most four at once, and a further one starts
+when an earlier one ends. A renewal asked for beside the claim it renews may
+run first and be refused, so a caller awaits its claim before it renews, and
+renews well inside the lease. A closed authority, and one whose actor is empty,
+answers failed to both and runs nothing. Closing waits for the renewals in
+flight.
 
 ### The program
 

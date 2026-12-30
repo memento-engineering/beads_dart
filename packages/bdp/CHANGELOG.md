@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- The bd authority renews claims beside its queue (bdd-e84). The `bd heartbeat`
+  of a `renewClaim` no longer waits for the reads and writes, nor they for it;
+  at most four run at once, and only the whole read that judges a refused one
+  is queued. A renewal asked for beside the claim it renews may now run first,
+  so await the claim. `BdProcessCli` no longer runs its calls one at a time: a
+  call starts at once and may overlap others, so a caller that relied on their
+  order awaits each call.
 - A create through the bd authority may name its bead's id (bdd-8qx,
   `the-bd-authority-takes-a-creates-id-and-finds-the-bead-another-writer-made`,
   accepted). It rides the one `bd create` as `--id`. When bd refuses it because
