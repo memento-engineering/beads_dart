@@ -1380,19 +1380,135 @@ void main() {
       },
     );
 
-    test('a create names the bead Type and supplies no id', () async {
+    /// A create of a bead titled `mine` under `issue:1`, naming [id], the
+    /// bead `t-mine` by default.
+    Future<AuthorityReceipt> createMine({
+      String? id,
+      Json properties = const {},
+      String key = 'm1',
+      BdScopeAuthority? through,
+    }) => (through ?? authority).mutate('create-bead', {
+      'id': id ?? _bead('t-mine'),
+      'type': '${scope}types/bead',
+      'properties': {'title': 'mine', 'external_ref': 'issue:1', ...properties},
+    }, idempotencyKey: key);
+
+    /// The one call of [createMine] for the bead `t-mine`.
+    const createsMine = [
+      'create',
+      '--id=t-mine',
+      '--title=mine',
+      '--type=task',
+      '--priority=2',
+      '--external-ref=issue:1',
+      '--json',
+    ];
+
+    test('a create names the bead Type, and one carrying an id is one bd '
+        'create with --id', () async {
       final untyped = await authority.mutate('create-bead', {
         'type': 'https://elsewhere.example/types/x',
         'properties': {'title': 'x'},
       }, idempotencyKey: 'c4');
       expect(untyped.problem!['code'], 'type-not-installed');
-      final named = await authority.mutate('create-bead', {
+      expect(bd.writes, isEmpty);
+      final receipt = await createMine();
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expectSchema(receipt.json, 'mutationReceipt');
+      expect(bd.writes, [createsMine]);
+      expect(
+        (receipt.results.single['resource']! as Json)['id'],
+        _bead('t-mine'),
+      );
+    });
+
+    test('the local spelling of a create id and the bead URL give the same '
+        'call', () async {
+      final writes = <List<List<String>>>[];
+      for (final id in ['beads/t-mine', _bead('t-mine')]) {
+        final own = FakeBd();
+        final opened = await _open(own);
+        addTearDown(opened.close);
+        final receipt = await createMine(id: id, through: opened);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        writes.add(own.writes);
+      }
+      expect(writes.first, writes.last);
+      expect(writes.first, [createsMine]);
+    });
+
+    test(
+      'a malformed create id is refused by the parser with no call',
+      () async {
+        final calls = bd.calls.length;
+        for (final id in [
+          'links/t-1/blocks/t-2',
+          'types/bead',
+          '${scope}links/t-1/blocks/t-2',
+          '${scope}types/bead',
+          'https://elsewhere.example/beads/t-9',
+          '',
+        ]) {
+          await expectLater(
+            createMine(id: id),
+            throwsA(
+              _problem(
+                'malformed-request',
+              ).having((problem) => problem.pointer, 'pointer', '/id'),
+            ),
+            reason: id,
+          );
+        }
+        expect(bd.calls, hasLength(calls));
+      },
+    );
+
+    /// Holds that a create naming [id] is refused before any write.
+    Future<void> expectIdRefused(String id) async {
+      final receipt = await createMine(id: id, key: 'k${id.hashCode}');
+      final failure = bdWriteFailureOf(
+        ProblemDetails.fromJson(receipt.problem),
+      );
+      expect(failure.kind, BdWriteFailure.refused, reason: id);
+      expect(receipt.problem!['code'], 'validation-failed', reason: id);
+      expect(receipt.problem!['pointer'], '/id', reason: id);
+      expectSchema(receipt.json, 'mutationReceipt');
+      expect(bd.writes, isEmpty, reason: id);
+    }
+
+    test('a create id bd could not hold as one id is refused before any '
+        'write', () async {
+      for (final id in [
+        'beads/t-1/x',
+        'beads/-t',
+        'beads/t%20x',
+        'beads/t%C2%A0x',
+        'beads/t%2Cx',
+        'beads/t,x',
+      ]) {
+        await expectIdRefused(id);
+      }
+    });
+
+    test(
+      'a create id spelled otherwise than its bead is served is refused '
+      'before any write',
+      () => expectIdRefused('beads/t:x'),
+    );
+
+    test('a gate create carrying an id is refused before any write', () async {
+      final receipt = await authority.mutate('create-bead', {
         'id': _bead('t-mine'),
         'type': '${scope}types/bead',
-        'properties': {'title': 'x'},
-      }, idempotencyKey: 'c5');
-      expect(named.problem!['code'], 'validation-failed');
-      expect(named.problem!['pointer'], '/id');
+        'properties': {
+          'issue_type': 'gate',
+          'await_id': 'key',
+          'blocks': 't-1',
+          'reason': 'why',
+        },
+      }, idempotencyKey: 'g1');
+      expect(receipt.problem!['code'], 'validation-failed');
+      expect(receipt.problem!['pointer'], '/id');
       expect(bd.writes, isEmpty);
     });
 

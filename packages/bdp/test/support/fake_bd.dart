@@ -329,7 +329,9 @@ final class FakeBd implements BdCli {
 
   /// `bd create`. Its `--deps=blocked-by:<id>,...` makes the new bead
   /// depend on each id as `blocks`; a target the store does not hold is
-  /// bd 1.3.4's refusal, and no bead is made.
+  /// bd 1.3.4's refusal, and no bead is made. Its `--id=<id>` names the new
+  /// bead, as bd 1.4.2 takes it: an id a bead already holds, or one without
+  /// the store's `issue_prefix`, is refused and no bead is made.
   BdOutput _create(List<String> arguments) {
     final blockers = [
       for (final dependency in _flag(arguments, 'deps')?.split(',') ?? [])
@@ -343,7 +345,17 @@ final class FakeBd implements BdCli {
         );
       }
     }
-    final id = _nextId();
+    final asked = _flag(arguments, 'id');
+    if (asked != null) {
+      if (rows.any((row) => row['id'] == asked)) {
+        return _error('$asked already exists');
+      }
+      final prefix = config['issue_prefix'];
+      if (!asked.startsWith('$prefix-')) {
+        return _error('issue ID $asked does not match the prefix $prefix');
+      }
+    }
+    final id = asked ?? _nextId();
     final row = add(
       id,
       title: _flag(arguments, 'title') ?? '',

@@ -10,7 +10,9 @@
 /// two calls, the create carrying an external ref and then the update that
 /// merges the metadata, so a bead whose merge failed stays findable by that
 /// ref. A create's blockers ride the create itself, as `--deps`, so a bead is
-/// never served without the dependencies it was made with.
+/// never served without the dependencies it was made with. A create may name
+/// its bead's id, which rides the create as `--id`; bd alone says whether it
+/// is free. A gate's create names none.
 ///
 /// One patch is one `bd update`: its label adds and removes, its metadata
 /// merge and its other flags ride one call, and a status change and every
@@ -75,8 +77,8 @@ const bdNoWriteTitle = 'bd has no write for this change';
 /// A change that does not apply to the bead's properties.
 const bdPatchTitle = 'Property Change cannot apply';
 
-/// A create that supplies its bead's id.
-const bdSuppliedIdTitle = 'bd allocates every bead id';
+/// A gate's create that supplies its bead's id.
+const bdSuppliedIdTitle = "bd allocates every gate's id";
 
 /// A bead or a gate's bead the read does not serve.
 const bdNoResourceTitle = 'No such Resource';
@@ -118,8 +120,9 @@ const bdUnconfirmedTitle = 'bd did not confirm the write';
 /// What a failed write through the bd authority was, as
 /// [bdWriteFailureOf] reads its receipt's problem.
 enum BdWriteFailure {
-  /// Refused before any bd call: the change is one bd has no write for, or
-  /// a create names a blocker the read does not serve.
+  /// Refused before any bd call: the change is one bd has no write for, a
+  /// create names a blocker the read does not serve or an id bd could not
+  /// hold as spelled, or a gate's create names an id.
   refused,
 
   /// bd refused the call; the message is bd's own explanation, whole.
@@ -275,11 +278,17 @@ typedef BdUpdatePlan = ({
 /// The calls of one create: the create itself, carrying the beads it is
 /// blocked by; the metadata it merges after it through bd's file form, each
 /// value one [bdMetadataValue] admits; and how its read-back is confirmed.
+///
+/// [id] is the bd id the create asks for, or null when bd is to allocate it.
+/// [unblocked] names each blocker of the create that a served bead lists no
+/// `blocks` dependency on; [differing] names them among its other fields.
 typedef BdCreatePlan = ({
   String ref,
+  String? id,
   List<String> create,
   JsonMap metadata,
   BdDiffering differing,
+  BdDiffering unblocked,
 });
 
 /// The bd calls that apply [operation] to the bead [id], whose served
@@ -860,15 +869,23 @@ String? _metadataEntry(String path) {
 /// written. [served] holds the served properties of the store's beads by bd
 /// id, by which a blocker is resolved.
 ///
-/// Throws [BdWriteRefused] before any call for a property a create cannot
+/// An id the operation names, the URL of a bead under the Scope's `beads/`
+/// root [beads], rides the create as `--id=<bd id>`; a create that names none
+/// is the call it was before ids were given. `--force` is never passed, so
+/// bd judges the id's prefix.
+///
+/// Throws [BdWriteRefused] before any call for an id of more than one
+/// segment, one whose bd id begins with `-` or holds white space or a comma,
+/// one not spelled as the bead is served, a property a create cannot
 /// carry, a [bdBlockedBy] that is not a list of non-empty texts holding no
 /// comma, naming no id twice, and a blocker [served] does not hold.
 BdCreatePlan planBdCreate(
   CreateBead operation,
   String key, {
+  required String beads,
   Map<String, JsonMap> served = const {},
 }) {
-  if (operation.id != null) throw _suppliedId(operation);
+  final id = _askedId(operation, beads);
   final properties = operation.properties;
   for (final property in properties.keys) {
     if (!bdCreateProperties.contains(property)) {
@@ -937,6 +954,7 @@ BdCreatePlan planBdCreate(
   final blockedBy = _blockers(operation, served);
   final create = [
     'create',
+    if (id != null) '--id=$id',
     '--title=$title',
     '--type=$issueType',
     '--priority=$priority',
@@ -948,8 +966,13 @@ BdCreatePlan planBdCreate(
   ];
   _refuseNul(operation, [create]);
   _refuseNulIn(operation, merged);
+  List<String> unblocked(JsonMap served) => [
+    for (final blocker in blockedBy)
+      if (!_blockedBy(served, blocker)) 'the dependency on $blocker',
+  ];
   return (
     ref: ref,
+    id: id,
     create: create,
     metadata: merged,
     differing: (served) => [
@@ -964,11 +987,46 @@ BdCreatePlan planBdCreate(
           property,
       for (final MapEntry(key: entry, :value) in metadata.entries)
         if (!_holds(served['metadata'], entry, value)) 'metadata.$entry',
-      for (final blocker in blockedBy)
-        if (!_blockedBy(served, blocker)) 'the dependency on $blocker',
+      ...unblocked(served),
     ],
+    unblocked: unblocked,
   );
 }
+
+/// The bd id [operation]'s create asks for, or null when it names none: the
+/// one segment of its id under [beads], decoded.
+///
+/// Throws [BdWriteRefused] for an id of more than one segment, one whose bd
+/// id begins with `-` or holds white space or a comma, and one that is not
+/// the spelling the bead of that bd id is served under.
+String? _askedId(CreateBead operation, String beads) {
+  final url = operation.id;
+  if (url == null) return null;
+  final segment = url.substring(beads.length);
+  Never refuse(String why) =>
+      throw _invalid(operation, '/id', 'the id $segment $why');
+  if (segment.contains('/')) refuse('is more than one segment');
+  final String id;
+  try {
+    id = Uri.decodeComponent(segment);
+  } on ArgumentError {
+    refuse('is not percent-encoded text');
+  } on FormatException {
+    refuse('is not percent-encoded text');
+  }
+  if (id.startsWith('-')) refuse('names a bd id that begins with "-"');
+  if (id.contains(',') || id.contains(_whiteSpace)) {
+    refuse('names a bd id that holds white space or a comma');
+  }
+  if (Uri.encodeComponent(id) != segment) {
+    refuse(
+      'is not how its bead is served, which is ${Uri.encodeComponent(id)}',
+    );
+  }
+  return id;
+}
+
+final _whiteSpace = RegExp(r'\s');
 
 /// The bd ids [operation]'s create is blocked by, in its order; none when it
 /// carries no [bdBlockedBy].
@@ -1207,7 +1265,10 @@ BdWriteRefused _suppliedId(Operation operation) => BdWriteRefused(
     title: bdSuppliedIdTitle,
     pointer: '${operation.pointer}/id',
     diagnostics: [
-      {'message': 'bd allocates every bead id, so a create supplies none'},
+      {
+        'message':
+            "bd allocates every gate's id, so a gate's create supplies none",
+      },
     ],
   ),
 );

@@ -1297,7 +1297,12 @@ final class BdScopeAuthority
     }
     final BdCreatePlan plan;
     try {
-      plan = planBdCreate(operation, key, served: _served);
+      plan = planBdCreate(
+        operation,
+        key,
+        beads: address.beads,
+        served: _served,
+      );
     } on BdWriteRefused catch (refusal) {
       throw _Failed(refusal.problem);
     }
