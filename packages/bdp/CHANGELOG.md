@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-dev.11
 
 - The bd authority serves a dependency whose target holds a slash (bdd-3by).
   One such target, `external:beads_dart:bdp/bdd-4ax` for example, made every
