@@ -353,6 +353,41 @@ void main() {
       ]);
       expect(second.beads['t-1']!.containsKey('labels'), isFalse);
     });
+
+    test('rows are projected under the evidence given in place of their '
+        'own', () {
+      const rows = <Object?>[
+        {'id': 't-1'},
+      ];
+      final every = projectBdRows(
+        rows,
+        evidence: {bdTextEvidence, ...bdOptionalFields, 'metadata', 'labels'},
+      ).beads['t-1']!;
+      for (final field in bdTextFields) {
+        expect(every[field], '', reason: field);
+      }
+      for (final field in bdOptionalFields) {
+        expect(every.containsKey(field), isTrue, reason: field);
+        expect(every[field], isNull, reason: field);
+      }
+      expect(every['metadata'], <String, Object?>{});
+      expect(every['labels'], isEmpty);
+      final none = projectBdRows(rows, evidence: {}).beads['t-1']!;
+      expect(none, {'id': 't-1'});
+      expect(projectBdRows(rows).beads['t-1'], {'id': 't-1'});
+      final own = projectBdRows([
+        {'id': 't-1', 'title': 'one'},
+      ]).beads['t-1']!;
+      expect(own['notes'], '');
+      expect(own.containsKey('labels'), isFalse);
+    });
+
+    test('the arguments of a narrow read hold one --id naming every bead', () {
+      expect(bdListArgumentsOf(['t-2', 't-1']), [
+        ...bdListArguments,
+        '--id=t-2,t-1',
+      ]);
+    });
   });
 
   group('the bd authority reads', () {
