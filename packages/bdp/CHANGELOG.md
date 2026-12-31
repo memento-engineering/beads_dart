@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The bd authority serves a dependency whose target holds a slash (bdd-3by).
+  One such target, `external:beads_dart:bdp/bdd-4ax` for example, made every
+  read and write of the store fail. In a Link's identity, a target that holds
+  `/`, `\`, a control character or `%` is now percent-encoded twice; every
+  other target keeps the identity it had. A Link whose target holds `%` was
+  served before and changes identity.
 - The bd authority reads the beads a write concerns, not the whole store
   (bdd-4ax,
   `the-bd-authority-reads-a-written-bead-alone-under-its-last-whole-reads-evidence`,
