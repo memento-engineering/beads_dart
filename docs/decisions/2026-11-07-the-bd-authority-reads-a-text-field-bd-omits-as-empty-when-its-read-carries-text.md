@@ -15,7 +15,8 @@ register:
   updates:
     - "grid#the-work-scope-authority-projects-bd-until-bd-speaks-bdp"
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - the-bd-authority-reads-a-written-bead-alone-under-its-last-whole-reads-evidence
   bead: "bdd-c0a"
   legacy-id: null
 ---

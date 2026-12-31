@@ -6,6 +6,7 @@
 library;
 
 import 'package:bdp/bd.dart';
+import 'package:bdp/src/authority/bd/bd_rows.dart' show bdListArgumentsOf;
 import 'package:test/test.dart';
 
 import '../support/real_bd.dart';
@@ -26,17 +27,21 @@ void main() {
 
   tearDownAll(() async => store?.delete());
 
-  /// An authority over the store, polling every 100 ms on a clock that
+  /// An authority over the store, polling every [interval] on a clock that
   /// never moves, so no safety read runs; null with the test skipped naming
   /// why.
-  Future<_Opened?> open() async {
+  Future<_Opened?> open({
+    Duration interval = const Duration(milliseconds: 100),
+    Duration? confirmInterval,
+  }) async {
     final cli = await stampedCli(store, absence);
     if (cli == null) return null;
     final bd = RecordingCli(cli);
     final authority = await BdScopeAuthority.open(
       bd: bd,
       scope: scope,
-      interval: const Duration(milliseconds: 100),
+      interval: interval,
+      confirmInterval: confirmInterval,
       clock: TestClock().call,
     );
     addTearDown(authority.close);
@@ -58,6 +63,81 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
   }
+
+  test('a narrow read confirms an update and a close, of a closed bead and a '
+      'gate too, and answers two beads', () async {
+    if (await stampedCli(store, absence) == null) return;
+    Future<String> gateOver(String work) async {
+      final made = await human(store!, [
+        'gate',
+        'create',
+        '--blocks=$work',
+        '--await-id=$work-gate',
+        '--reason=wait',
+        '--json',
+      ]);
+      return (made! as Json)['id']! as String;
+    }
+
+    // A closed bead with a reason and a gate with an await id, so both fields
+    // are evidenced whatever the other tests left.
+    final closed = await humanCreate(store!, 'already closed');
+    await human(store!, ['close', '--reason=before', '--json', '--', closed]);
+    final gate = await gateOver(await humanCreate(store!, 'blocked'));
+    final work = await humanCreate(store!, 'the work');
+    final o = await open(
+      interval: const Duration(hours: 1),
+      confirmInterval: const Duration(milliseconds: 100),
+    );
+    if (o == null) return;
+    String url(String id) => '${scope}beads/${Uri.encodeComponent(id)}';
+    var writes = 0;
+    Future<void> update(String id, List<Json> change, List<String> call) async {
+      final from = o.bd.calls.length;
+      final receipt = await o.authority.mutate('update-bead-properties', {
+        'bead': url(id),
+        'change': change,
+      }, idempotencyKey: 'narrow-${writes++}');
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      final narrow = bdListArgumentsOf([id]);
+      expect(o.bd.calls.sublist(from), [narrow, call, narrow]);
+    }
+
+    List<String> priority(String id) => [
+      'update',
+      '--priority=1',
+      '--json',
+      '--',
+      id,
+    ];
+    const raise = <Json>[
+      {'op': 'replace', 'path': '/priority', 'value': 1},
+    ];
+    const close = <Json>[
+      {'op': 'replace', 'path': '/status', 'value': 'closed'},
+      {'op': 'add', 'path': '/close_reason', 'value': 'finished'},
+    ];
+    await update(work, raise, priority(work));
+    await update(work, close, [
+      'close',
+      '--reason=finished',
+      '--json',
+      '--',
+      work,
+    ]);
+    await update(closed, raise, priority(closed));
+    await update(gate, [close.first], ['gate', 'resolve', '--', gate]);
+
+    await human(store!, ['update', '--priority=3', '--json', '--', work]);
+    await human(store!, ['update', '--priority=4', '--json', '--', closed]);
+    final from = o.bd.calls.length;
+    await o.authority.refreshBeads([work, closed]);
+    expect(o.bd.calls.sublist(from), [
+      bdListArgumentsOf([work, closed]),
+    ]);
+    expect((await o.authority.readBead(url(work))).properties['priority'], 3);
+    expect((await o.authority.readBead(url(closed))).properties['priority'], 4);
+  });
 
   test('opens following the journal', () async {
     final o = await open();

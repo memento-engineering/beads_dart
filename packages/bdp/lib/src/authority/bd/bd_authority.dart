@@ -23,13 +23,25 @@ import 'bd_writes.dart';
 /// HTTP through `authorityHandler`.
 ///
 /// **Reads.** Every Resource, page, incident-link view, snapshot, Event
-/// Source and changefeed page is served from the last whole read of the
-/// store: one `bd list` (and one control query when it lists nothing),
-/// taken whole or not at all, never a per-bead read. The read is held in a
-/// private in-memory [ScopeAuthority], the projection, so pages, cursors,
-/// positions, checkpoints and the changefeed are that authority's. A read
-/// that changes something is written into it as one batch, which is one
-/// change group dated by the instant the read returned. The store is polled
+/// Source and changefeed page is served from what the last whole read of the
+/// store, and each narrow read of named beads since, held. A whole read is
+/// one `bd list` (and one control query when it lists nothing), taken whole
+/// or not at all. A narrow read is the same `bd list` with one `--id=` that
+/// names every bead asked for; it puts those beads in the place of the ones
+/// served and looks at no other. It is projected under what the last whole
+/// read evidenced, since the rows of a few beads cannot say whether bd
+/// carries a field they leave out, and a whole read is taken in its place
+/// whenever it cannot say everything the whole one would: an id bd cannot be
+/// asked for; a store last read as unavailable; an answer that does not hold
+/// exactly the beads asked for; a row that holds a field nothing evidenced,
+/// or that drops the last value that evidenced one; a dependency on a bead
+/// neither served nor answered; a bead not served yet that a served bead
+/// already depends on; and a bd or a row that fails it. [refreshBeads] takes
+/// one. The read is held in a private in-memory [ScopeAuthority], the
+/// projection, so pages, cursors, positions, checkpoints and the changefeed
+/// are that authority's. A read that changes something is written into it as
+/// one batch, which is one change group dated by the instant the read
+/// returned. The store is polled
 /// every [interval] after each poll ends, in one of two modes chosen at
 /// [open]. When the store's events journal is off, each poll is a whole
 /// read. When it is on, each poll reads the journal past the last record
@@ -39,8 +51,9 @@ import 'bd_writes.dart';
 /// whereupon the journal's head is taken again first, or when no whole read
 /// has begun for [safetyInterval]; before that safety read the setting is
 /// read again, and a journal turned off drops the authority to polling with
-/// whole reads. The journal only signals a change: every projection comes
-/// from a whole read. While the last read could
+/// whole reads. The journal only signals a change: a poll that sees one
+/// reads the store whole, and a narrow read moves neither the safety
+/// interval nor the journal's position. While the last read could
 /// not be taken whole, those reads answer `temporarily-unavailable` naming
 /// why, until the next whole read; discovery, the Operation Directory, the
 /// Type inventory, Type Descriptors and receipts are still served.
@@ -62,9 +75,12 @@ import 'bd_writes.dart';
 /// any other change of both fields is an update and then a status call. bd
 /// refuses a claim of a bead another holds, and a release of one, and either
 /// beside another change is refused before any call.
-/// Before each write the store is read whole and the operation's expected
-/// revision checked against it; the operation then runs as the bd calls
-/// `bd_writes.dart` plans for it, and is confirmed by whole reads taken
+/// Before an update the written bead is read by a narrow read, and the
+/// operation's expected revision checked against it; before a create, and
+/// before an update that adds a `provides:` label, the store is read whole,
+/// since each looks for another bead. The operation then runs as the bd calls
+/// `bd_writes.dart` plans for it, and is confirmed by narrow reads of the
+/// beads it wrote (a gate's create: the gate and the bead it blocks) taken
 /// after it, every [confirmInterval] until the store holds every field the
 /// write authored or [within] elapses. Reads and writes share one queue, so
 /// no poll runs between a write's read before it and its read-back. A create
@@ -104,16 +120,16 @@ final class BdScopeAuthority
   /// until [close]. Every bd call the authority makes is the `config get
   /// events-journal` read of that setting, an `events tail` read of the
   /// journal, a whole read's list, its control query when the list is
-  /// empty, a write's calls, the one `heartbeat` of a [renewClaim], or the
+  /// empty, a narrow read's list of the beads it names, a write's calls, the one `heartbeat` of a [renewClaim], or the
   /// one `reclaim` of a [reclaimLapsed]; it never runs `bd version`.
   ///
   /// A first read that cannot be taken leaves the Scope unavailable until a
   /// later one is. Throws an [ArgumentError] when [scope] is not a canonical
   /// Scope URL. [clock] dates the change groups and receipts. [snapshotLifetime]
   /// is how long a snapshot's handle is kept, as discovery advertises it.
-  /// [confirmInterval], [interval] when not given, is how long the whole
-  /// reads that confirm a write wait between them, so a store read seldom
-  /// still confirms a write promptly.
+  /// [confirmInterval], [interval] when not given, is how long the reads that
+  /// confirm a write wait between them, so a store read seldom still confirms
+  /// a write promptly.
   @effect
   static Future<BdScopeAuthority> open({
     required BdCli bd,
@@ -187,10 +203,10 @@ final class BdScopeAuthority
   /// whole reads.
   bool get followsJournal => _journal;
 
-  /// How long the whole reads that confirm a write wait between them.
+  /// How long the reads that confirm a write wait between them.
   final Duration confirmInterval;
 
-  /// How long whole reads after a write wait for bd to serve it.
+  /// How long the reads after a write wait for bd to serve it.
   final Duration within;
 
   /// How long a receipt's detail, and a failed receipt at all, is retained.
@@ -261,6 +277,11 @@ final class BdScopeAuthority
   /// The properties of each served bead, by bd id.
   Map<String, JsonMap> _served = {};
 
+  /// The bd ids whose rows, as last read, hold a value of each field bd omits
+  /// when empty, by the field as [bdEvidence] names it. The last whole read's
+  /// evidence is every field with a holder.
+  Map<String, Set<String>> _holders = {};
+
   /// Each served Link's Type, source and target, by its id.
   Map<String, _Link> _servedLinks = {};
 
@@ -294,6 +315,19 @@ final class BdScopeAuthority
   /// queued, and answers once it is applied or refused.
   @effect
   Future<void> refresh() => _serial(_readWhole);
+
+  /// Reads the beads [ids], bd ids, alone, after every read and write already
+  /// queued, and answers once the read is applied or refused: one narrow `bd
+  /// list` that names them all, whose beads take the place of the ones served
+  /// as one change group, or a whole read in its place when the narrow one
+  /// cannot say everything the whole one would. It moves neither the time of
+  /// the last whole read, by which the safety interval runs, nor the
+  /// journal's position. No ids take no read.
+  @effect
+  Future<void> refreshBeads(Iterable<String> ids) {
+    final asked = ids.toSet();
+    return _serial(() => _readBeads(asked));
+  }
 
   /// Moves the lease of the actor's claim of the bead [id], a bd id, forward:
   /// one `bd heartbeat` as [BdCli.actor], and for nobody else.
@@ -683,13 +717,119 @@ final class BdScopeAuthority
     } on FormatException catch (refusal) {
       return refusal.message;
     }
-    return _apply(read, returned);
+    final refusal = _apply(read, returned);
+    if (refusal == null) {
+      _holders = {};
+      _hold(listed);
+    }
+    return refusal;
+  }
+
+  /// Puts the beads of [ids] as bd holds them now in the place of the ones
+  /// served, by one narrow read, or by a whole read when the narrow one
+  /// cannot say everything the whole one would. No ids take no read, since an
+  /// empty `--id=` filters nothing.
+  @effect
+  Future<void> _readBeads(Set<String> ids) async {
+    if (_closed || ids.isEmpty) return;
+    if (!await _takeNamed(ids)) await _readWhole();
+  }
+
+  /// Takes one narrow read of [ids] and applies it; false, with nothing
+  /// applied, when it cannot say everything a whole read would.
+  @effect
+  Future<bool> _takeNamed(Set<String> ids) async {
+    // What can be known before the call is decided before it.
+    if (_unavailable != null) return false;
+    // bd splits its text on commas, an empty one filters nothing, and the CLI
+    // refuses NUL.
+    if (ids.any(
+      (id) => id.isEmpty || id.contains(',') || id.contains('\u0000'),
+    )) {
+      return false;
+    }
+    // A whole read moves the target of a link to a bead that has appeared.
+    if (ids.any((id) => !_served.containsKey(id) && _awaited(id))) {
+      return false;
+    }
+    final Object? listed;
+    try {
+      listed = await _bd.json(bdListArgumentsOf(ids));
+    } on BdFailure {
+      return false;
+    }
+    final returned = _clock.now();
+    if (listed is! List<Object?> || !_answers(listed, ids)) return false;
+    final evidence = {
+      for (final MapEntry(key: field, value: holders) in _holders.entries)
+        if (holders.isNotEmpty) field,
+    };
+    final carried = bdEvidence(listed);
+    if (!evidence.containsAll(carried)) return false;
+    // No row still holds the field, and no bead left unread held it.
+    if (evidence
+        .difference(carried)
+        .any((field) => ids.containsAll(_holders[field]!))) {
+      return false;
+    }
+    final BdRead read;
+    try {
+      read = projectBdRows(listed, evidence: evidence);
+    } on FormatException {
+      return false;
+    }
+    if (read.dependencies.any(
+      (dependency) =>
+          !read.beads.containsKey(dependency.target) &&
+          !_served.containsKey(dependency.target),
+    )) {
+      return false;
+    }
+    if (_apply(read, returned, asked: ids) != null) return false;
+    for (final holders in _holders.values) {
+      holders.removeAll(ids);
+    }
+    _hold(listed);
+    return true;
+  }
+
+  /// Whether [rows] are exactly the beads [ids], each once.
+  static bool _answers(List<Object?> rows, Set<String> ids) {
+    final answered = <String>{};
+    for (final row in rows) {
+      if (row is! Map<String, Object?>) return false;
+      final id = row['id'];
+      if (id is! String || !ids.contains(id) || !answered.add(id)) {
+        return false;
+      }
+    }
+    return answered.length == ids.length;
+  }
+
+  /// Whether a served Link targets the bead [id] as one no read serves.
+  bool _awaited(String id) {
+    final target = _unservedUrl(id);
+    return _servedLinks.values.any((link) => link.target == target);
+  }
+
+  /// Adds each bead of [rows] to the holders of what its row evidences.
+  @effect
+  void _hold(List<Object?> rows) {
+    for (final row in rows.cast<Map<String, Object?>>()) {
+      for (final field in bdEvidence([row])) {
+        (_holders[field] ??= {}).add(row['id']! as String);
+      }
+    }
   }
 
   /// Writes [read] into the projection as one batch dated [returned];
   /// answers why it could not be, or null.
+  ///
+  /// [read] is the whole store's, unless [asked] names the beads it is of:
+  /// then only those beads and the links they hold are compared, written and
+  /// replaced, and no bead is deleted.
   @effect
-  String? _apply(BdRead read, DateTime returned) {
+  String? _apply(BdRead read, DateTime returned, {Set<String>? asked}) {
     final beads = {
       for (final MapEntry(:key, :value) in read.beads.entries)
         if (!_withheld.contains(key)) key: value,
@@ -711,15 +851,21 @@ final class BdScopeAuthority
       wanted[base] = (
         type: linkType(dependency.type),
         source: _beadUrl(dependency.holder),
-        target: beads.containsKey(dependency.target)
+        target:
+            beads.containsKey(dependency.target) ||
+                (asked != null && _served.containsKey(dependency.target))
             ? _beadUrl(dependency.target)
-            : 'urn:bd:${Uri.encodeComponent(dependency.target)}',
+            : _unservedUrl(dependency.target),
       );
     }
+    // The links served before, of the beads this read is of. A named bead's
+    // are found from the dependencies served on it, never by a pass over
+    // every link.
+    final earlier = asked == null ? _linkIds : _linksOf(asked);
     final operations = <JsonMap>[];
     final linkIds = <String, String>{};
     final generations = <String, int>{};
-    for (final MapEntry(key: base, value: id) in _linkIds.entries) {
+    for (final MapEntry(key: base, value: id) in earlier.entries) {
       if (wanted[base] == _servedLinks[id]) {
         linkIds[base] = id;
       } else {
@@ -727,8 +873,9 @@ final class BdScopeAuthority
       }
     }
     final gone = [
-      for (final id in _served.keys)
-        if (!beads.containsKey(id)) id,
+      if (asked == null)
+        for (final id in _served.keys)
+          if (!beads.containsKey(id)) id,
     ];
     for (final id in gone) {
       operations.add({'operation': 'deleteBead', 'bead': _beadUrl(id)});
@@ -813,20 +960,53 @@ final class BdScopeAuthority
             '${problem?['detail'] == null ? '' : ': ${problem!['detail']}'}';
       }
     }
-    _withheld.addAll(gone);
-    _served = beads;
     _generations.addAll(generations);
-    _linkIds = linkIds;
-    _servedLinks = {
+    final links = {
       for (final MapEntry(key: base, value: id) in linkIds.entries)
         id: wanted[base]!,
     };
+    if (asked == null) {
+      _withheld.addAll(gone);
+      _served = beads;
+      _linkIds = linkIds;
+      _servedLinks = links;
+    } else {
+      for (final MapEntry(key: base, value: id) in earlier.entries) {
+        _linkIds.remove(base);
+        _servedLinks.remove(id);
+      }
+      _served.addAll(beads);
+      _linkIds.addAll(linkIds);
+      _servedLinks.addAll(links);
+    }
     return null;
+  }
+
+  /// The served Link ids of the dependencies served on the beads [ids], by
+  /// the id the first generation of each takes.
+  Map<String, String> _linksOf(Set<String> ids) {
+    final links = <String, String>{};
+    for (final holder in ids) {
+      final served = _served[holder]?['dependencies'];
+      if (served is! List<Object?>) continue;
+      for (final dependency in served.cast<JsonMap>()) {
+        final base = _linkBase((
+          holder: holder,
+          type: dependency['type']! as String,
+          target: dependency['depends_on_id']! as String,
+        ));
+        if (_linkIds[base] case final id?) links[base] = id;
+      }
+    }
+    return links;
   }
 
   static String _segment(String id) => Uri.encodeComponent(id);
 
   String _beadUrl(String id) => '${address.beads}${_segment(id)}';
+
+  /// What a Link targets the bead [id] by while no read serves it.
+  static String _unservedUrl(String id) => 'urn:bd:${_segment(id)}';
 
   String _linkBase(BdDependency dependency) =>
       '${address.links}${_segment(dependency.holder)}/'
@@ -834,14 +1014,23 @@ final class BdScopeAuthority
 
   /// The bd id of the served bead at [url], or null.
   String? _bdIdOf(String url) {
+    final id = _idSpelledBy(url);
+    return id != null && _served.containsKey(id) ? id : null;
+  }
+
+  /// The bd id [url] spells as a Bead URL of this Scope, served or not, or
+  /// null.
+  String? _idSpelledBy(String url) {
     if (!url.startsWith(address.beads)) return null;
     final String id;
     try {
       id = Uri.decodeComponent(url.substring(address.beads.length));
     } on ArgumentError {
       return null;
+    } on FormatException {
+      return null;
     }
-    return _served.containsKey(id) && _beadUrl(id) == url ? id : null;
+    return _beadUrl(id) == url ? id : null;
   }
 
   // Reads.
@@ -1041,9 +1230,11 @@ final class BdScopeAuthority
   /// receipt retained under the principal and key (`idempotency-conflict`
   /// for another request, the receipt for the same one, but for a create
   /// whose merge failed, which runs again); more than one operation
-  /// (`limit-exceeded`, binding no key); then, in the queue, a whole read
-  /// before the write (`temporarily-unavailable` when it cannot be taken,
-  /// binding no key), the write, and its confirmation.
+  /// (`limit-exceeded`, binding no key); then, in the queue, a read before
+  /// the write, of the bead for an update and of the whole store for a create
+  /// or an update that adds a `provides:` label (`temporarily-unavailable`
+  /// when it cannot be taken, binding no key), the write, and its
+  /// confirmation.
   @override
   @effect
   Future<AuthorityReceipt> mutate(
@@ -1131,7 +1322,11 @@ final class BdScopeAuthority
       );
     }
     if (!admitNew) throw const AuthorityNotAdmitted();
-    await _readWhole();
+    if (_readAlone(operations.single) case final id?) {
+      await _readBeads({id});
+    } else {
+      await _readWhole();
+    }
     if (_unavailable case final why?) {
       throw AuthorityProblem(
         'temporarily-unavailable',
@@ -1201,6 +1396,18 @@ final class BdScopeAuthority
     _byKey[bound] = retained;
     return AuthorityReceipt(receipt, position: _projection.observe().position);
   }
+
+  /// The bd id of the one bead a write of [operation] is preceded by a read
+  /// of, or null when the whole store is read: for a create, which looks for a
+  /// bead already made under its key, and for an update that adds a
+  /// `provides:` label, which looks for another bead holding the export label.
+  /// The bead need not be served, so one another actor has just made is found.
+  String? _readAlone(Operation operation) => switch (operation) {
+    UpdateProperties(subject: CanonicalRef(:final url), :final change)
+        when !bdAddsProvides(change) =>
+      _idSpelledBy(url),
+    _ => null,
+  };
 
   /// Writes [operation] through bd and confirms it; answers its outcome and
   /// the bd id of its bead, or throws [_Failed].
@@ -1296,7 +1503,9 @@ final class BdScopeAuthority
         await _call(call, operation);
       }
     }
-    if (plan.calls.isNotEmpty) await _confirm(id, _one(plan.differing));
+    if (plan.calls.isNotEmpty) {
+      await _confirm(id, {id}, _one(plan.differing));
+    }
     return id;
   }
 
@@ -1430,7 +1639,7 @@ final class BdScopeAuthority
         throw _mergeFailed(id, plan.ref, bdExplain(output));
       }
     }
-    await _confirm(id, _one(plan.differing));
+    await _confirm(id, {id}, _one(plan.differing));
     return id;
   }
 
@@ -1569,7 +1778,7 @@ final class BdScopeAuthority
       }
       id = created;
     }
-    await _confirm(id, plan.differing);
+    await _confirm(id, {id, plan.blocks}, plan.differing);
     return id;
   }
 
@@ -1648,14 +1857,18 @@ final class BdScopeAuthority
         final bead => differing(bead),
       };
 
-  /// Takes whole reads every [confirmInterval] until the store holds every
-  /// field [differing] checks of the write of the bead [id], or [within]
+  /// Reads the beads [reads] every [confirmInterval] until the store holds
+  /// every field [differing] checks of the write of the bead [id], or [within]
   /// elapses.
   @effect
-  Future<void> _confirm(String id, BdServedDiffering differing) async {
+  Future<void> _confirm(
+    String id,
+    Set<String> reads,
+    BdServedDiffering differing,
+  ) async {
     final elapsed = Stopwatch()..start();
     while (true) {
-      await _readWhole();
+      await _readBeads(reads);
       final still = _unavailable == null
           ? differing(id, _served)
           : const ['the bead itself'];
@@ -1666,7 +1879,7 @@ final class BdScopeAuthority
             'revision-mismatch',
             title: bdUnconfirmedTitle,
             detail:
-                'whole reads of bd for $within after the write of $id still '
+                'reads of bd for $within after the write of $id still '
                 'differ in ${still.join(', ')}',
             instance: _beadUrl(id),
           ),
