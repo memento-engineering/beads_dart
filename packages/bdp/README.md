@@ -389,12 +389,14 @@ stands in for bd speaking BDP itself. `BdScopeAuthority` implements
 ### Reads
 
 Every Resource, page, incident-link view, snapshot, Event Source and
-changefeed page is served from the last whole read of the store, held in a
-private in-memory `ScopeAuthority` (the projection):
+changefeed page is served from what the last whole read of the store, and each
+narrow read of named beads since, held, in a private in-memory
+`ScopeAuthority` (the projection):
 
 | Read | Arguments |
 |---|---|
 | the whole read | `bd list --all --include-gates --flat --limit 0 --sort id --json` |
+| a narrow read, of named beads | the same, with one `--id=<id1>,<id2>,...` that names every bead asked for |
 | the control query, when the list is empty | `bd config list --json` |
 | the version, once at open | `bd version` |
 
@@ -407,8 +409,7 @@ not be taken, those reads answer `temporarily-unavailable` naming why, and
 discovery, the Operation Directory, the Type inventory, Type Descriptors and
 receipts are still served; a live `watch` stays open. A read that changed
 something is one change group, dated by the instant its list returned; an
-unchanged read commits none. The store is read before and after each write,
-and polled `interval` (2 s by default) after each poll ends, in one of two
+unchanged read commits none. The store is polled `interval` (2 s by default) after each poll ends, in one of two
 modes `open` chooses from `bd config get events-journal` (`followsJournal`).
 With the store's events journal off, or that setting unreadable, each poll is
 a whole read. With it on, each poll runs `bd events tail` past the last
@@ -420,8 +421,27 @@ again before the read, or when no whole read has begun for `safetyInterval`
 (`interval` times `safetyFactor`, 30), which catches what the journal does not
 record, such as `bd sql` writes and rows a `bd dolt pull` merges. Before that
 safety read the setting is read again, and a journal turned off drops the
-authority to polling with whole reads. The journal is only a signal: every
-projection comes from a whole read.
+authority to polling with whole reads. The journal is only a signal: a poll
+that sees a change reads the store whole, and so do `refresh()` and every
+poll of a store without the journal.
+
+A narrow read puts the beads it names in the place of the ones served, as one
+change group of those beads and their own links, and looks at no other bead.
+A write reads its beads this way (below), and a host in the same process asks
+for one with `refreshBeads(ids)`, which waits for the reads and writes queued
+before it and answers once the read is applied or refused. The rows of a few
+beads cannot say whether bd carries a field they leave out, so they are
+projected under what the last whole read evidenced. A whole read is taken in a
+narrow one's place whenever the narrow one cannot say everything the whole one
+would: an id holds a comma (bd would split it), is empty or holds NUL; the
+last read was not taken; the answer does not hold exactly the beads asked for,
+such as one that is gone; a row holds a field the last whole read did not
+evidence; a bead asked for held the last value that evidenced a field and holds
+it no more; a row depends on a bead the authority neither serves nor finds in
+the answer; a bead asked for is not served yet and a served bead already
+depends on it; or bd fails, or the rows do not project. A narrow read moves
+neither the time of the last whole read, by which `safetyInterval` runs, nor
+the journal's position. No ids take no read.
 
 Each bead is served at `<scope>beads/<id>` (the id percent-encoded as a URI
 component) under one Type, `<scope>types/bead`, with these properties, under
@@ -452,10 +472,13 @@ larger batch is refused before admission as `limit-exceeded`
 (`transaction.operations`), binding no key. `create-bead` and
 `update-bead-properties` are served; `delete-bead`, the Link mutations and
 `ScopeAuthority.unservedTargets` are refused as `forbidden` before
-admission. Each write is preceded by a whole read (one that cannot be taken
-is the direct problem `temporarily-unavailable`, binding no key), checks its
-`expectedRevision` against it, runs its bd calls, and is confirmed by whole
-reads every `confirmInterval` (`interval` when `open` is given none) until
+admission. An update is preceded by a narrow read of its bead, and a create,
+and an update that adds a `provides:` label, by a whole read, since each looks
+for another bead (a read that cannot be taken is the direct problem
+`temporarily-unavailable`, binding no key). The write checks its
+`expectedRevision` against that read, runs its bd calls, and is confirmed by
+narrow reads of the bead it wrote (a gate's create: of the gate and the bead
+it blocks) every `confirmInterval` (`interval` when `open` is given none) until
 the store holds every field it wrote, or `within` (10 s by default) elapses.
 Every argument rides joined to its flag, a bead id follows `--`, and an
 argument holding NUL is refused before anything runs.
@@ -493,9 +516,9 @@ the actor already holds the bead. The actor is `BdCli.actor`, who bd records
 the writes as; `serve_bd` takes it from `--actor`. A patch that sets
 `assignee` to anybody else is the update and the status call above.
 
-The guarded text update is conditional by the whole read before it: a bead
-that moved since the revision the client observed is `revision-mismatch`, and
-nothing runs. bd has no write conditional on a bead's text, so an edit
+The guarded text update is conditional by the narrow read of its bead before
+it: a bead that moved since the revision the client observed is
+`revision-mismatch`, and nothing runs. bd has no write conditional on a bead's text, so an edit
 another actor makes between that read and the call is still replaced.
 
 Each of these fails `validation-failed` before any call: a change of the
