@@ -75,9 +75,12 @@ import 'bd_writes.dart';
 /// any other change of both fields is an update and then a status call. bd
 /// refuses a claim of a bead another holds, and a release of one, and either
 /// beside another change is refused before any call.
-/// Before each write the store is read whole and the operation's expected
-/// revision checked against it; the operation then runs as the bd calls
-/// `bd_writes.dart` plans for it, and is confirmed by whole reads taken
+/// Before an update the written bead is read by a narrow read, and the
+/// operation's expected revision checked against it; before a create, and
+/// before an update that adds a `provides:` label, the store is read whole,
+/// since each looks for another bead. The operation then runs as the bd calls
+/// `bd_writes.dart` plans for it, and is confirmed by narrow reads of the
+/// beads it wrote (a gate's create: the gate and the bead it blocks) taken
 /// after it, every [confirmInterval] until the store holds every field the
 /// write authored or [within] elapses. Reads and writes share one queue, so
 /// no poll runs between a write's read before it and its read-back. A create
@@ -124,9 +127,9 @@ final class BdScopeAuthority
   /// later one is. Throws an [ArgumentError] when [scope] is not a canonical
   /// Scope URL. [clock] dates the change groups and receipts. [snapshotLifetime]
   /// is how long a snapshot's handle is kept, as discovery advertises it.
-  /// [confirmInterval], [interval] when not given, is how long the whole
-  /// reads that confirm a write wait between them, so a store read seldom
-  /// still confirms a write promptly.
+  /// [confirmInterval], [interval] when not given, is how long the reads that
+  /// confirm a write wait between them, so a store read seldom still confirms
+  /// a write promptly.
   @effect
   static Future<BdScopeAuthority> open({
     required BdCli bd,
@@ -200,10 +203,10 @@ final class BdScopeAuthority
   /// whole reads.
   bool get followsJournal => _journal;
 
-  /// How long the whole reads that confirm a write wait between them.
+  /// How long the reads that confirm a write wait between them.
   final Duration confirmInterval;
 
-  /// How long whole reads after a write wait for bd to serve it.
+  /// How long the reads after a write wait for bd to serve it.
   final Duration within;
 
   /// How long a receipt's detail, and a failed receipt at all, is retained.
@@ -1011,14 +1014,23 @@ final class BdScopeAuthority
 
   /// The bd id of the served bead at [url], or null.
   String? _bdIdOf(String url) {
+    final id = _idSpelledBy(url);
+    return id != null && _served.containsKey(id) ? id : null;
+  }
+
+  /// The bd id [url] spells as a Bead URL of this Scope, served or not, or
+  /// null.
+  String? _idSpelledBy(String url) {
     if (!url.startsWith(address.beads)) return null;
     final String id;
     try {
       id = Uri.decodeComponent(url.substring(address.beads.length));
     } on ArgumentError {
       return null;
+    } on FormatException {
+      return null;
     }
-    return _served.containsKey(id) && _beadUrl(id) == url ? id : null;
+    return _beadUrl(id) == url ? id : null;
   }
 
   // Reads.
@@ -1218,9 +1230,11 @@ final class BdScopeAuthority
   /// receipt retained under the principal and key (`idempotency-conflict`
   /// for another request, the receipt for the same one, but for a create
   /// whose merge failed, which runs again); more than one operation
-  /// (`limit-exceeded`, binding no key); then, in the queue, a whole read
-  /// before the write (`temporarily-unavailable` when it cannot be taken,
-  /// binding no key), the write, and its confirmation.
+  /// (`limit-exceeded`, binding no key); then, in the queue, a read before
+  /// the write, of the bead for an update and of the whole store for a create
+  /// or an update that adds a `provides:` label (`temporarily-unavailable`
+  /// when it cannot be taken, binding no key), the write, and its
+  /// confirmation.
   @override
   @effect
   Future<AuthorityReceipt> mutate(
@@ -1308,7 +1322,11 @@ final class BdScopeAuthority
       );
     }
     if (!admitNew) throw const AuthorityNotAdmitted();
-    await _readWhole();
+    if (_readAlone(operations.single) case final id?) {
+      await _readBeads({id});
+    } else {
+      await _readWhole();
+    }
     if (_unavailable case final why?) {
       throw AuthorityProblem(
         'temporarily-unavailable',
@@ -1378,6 +1396,18 @@ final class BdScopeAuthority
     _byKey[bound] = retained;
     return AuthorityReceipt(receipt, position: _projection.observe().position);
   }
+
+  /// The bd id of the one bead a write of [operation] is preceded by a read
+  /// of, or null when the whole store is read: for a create, which looks for a
+  /// bead already made under its key, and for an update that adds a
+  /// `provides:` label, which looks for another bead holding the export label.
+  /// The bead need not be served, so one another actor has just made is found.
+  String? _readAlone(Operation operation) => switch (operation) {
+    UpdateProperties(subject: CanonicalRef(:final url), :final change)
+        when !bdAddsProvides(change) =>
+      _idSpelledBy(url),
+    _ => null,
+  };
 
   /// Writes [operation] through bd and confirms it; answers its outcome and
   /// the bd id of its bead, or throws [_Failed].
@@ -1473,7 +1503,9 @@ final class BdScopeAuthority
         await _call(call, operation);
       }
     }
-    if (plan.calls.isNotEmpty) await _confirm(id, _one(plan.differing));
+    if (plan.calls.isNotEmpty) {
+      await _confirm(id, {id}, _one(plan.differing));
+    }
     return id;
   }
 
@@ -1607,7 +1639,7 @@ final class BdScopeAuthority
         throw _mergeFailed(id, plan.ref, bdExplain(output));
       }
     }
-    await _confirm(id, _one(plan.differing));
+    await _confirm(id, {id}, _one(plan.differing));
     return id;
   }
 
@@ -1746,7 +1778,7 @@ final class BdScopeAuthority
       }
       id = created;
     }
-    await _confirm(id, plan.differing);
+    await _confirm(id, {id, plan.blocks}, plan.differing);
     return id;
   }
 
@@ -1825,14 +1857,18 @@ final class BdScopeAuthority
         final bead => differing(bead),
       };
 
-  /// Takes whole reads every [confirmInterval] until the store holds every
-  /// field [differing] checks of the write of the bead [id], or [within]
+  /// Reads the beads [reads] every [confirmInterval] until the store holds
+  /// every field [differing] checks of the write of the bead [id], or [within]
   /// elapses.
   @effect
-  Future<void> _confirm(String id, BdServedDiffering differing) async {
+  Future<void> _confirm(
+    String id,
+    Set<String> reads,
+    BdServedDiffering differing,
+  ) async {
     final elapsed = Stopwatch()..start();
     while (true) {
-      await _readWhole();
+      await _readBeads(reads);
       final still = _unavailable == null
           ? differing(id, _served)
           : const ['the bead itself'];
@@ -1843,7 +1879,7 @@ final class BdScopeAuthority
             'revision-mismatch',
             title: bdUnconfirmedTitle,
             detail:
-                'whole reads of bd for $within after the write of $id still '
+                'reads of bd for $within after the write of $id still '
                 'differ in ${still.join(', ')}',
             instance: _beadUrl(id),
           ),

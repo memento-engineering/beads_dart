@@ -1260,7 +1260,7 @@ void main() {
     test(
       'the guarded text update is one bd update naming description, '
       'design and acceptance in that order, all three even when one is '
-      'unchanged, at an expected revision, confirmed by whole reads',
+      'unchanged, at an expected revision, confirmed by its own read',
       () async {
         bd.row('t-1')['design'] = 'kept design';
         await authority.refresh();
@@ -3746,7 +3746,7 @@ void main() {
           lost('heartbeat $id: issue already claimed by station-b'),
         );
       }
-      expect(bd.lists, lists + 5);
+      expect(bd.lists, lists + 4);
     });
 
     test('close waits for the renewals in flight, and one still waiting runs '
@@ -4094,8 +4094,8 @@ void main() {
       expect(settingReads(), 2);
     });
 
-    test('a write still reads back by its own whole reads, and makes no '
-        'events or config call among its writes', () async {
+    test('a write reads back by its own narrow read, and makes no events or '
+        'config call among its writes', () async {
       final authority = await follow();
       await tails(1);
       final receipt = await authority.mutate('update-bead-properties', {
@@ -4108,7 +4108,7 @@ void main() {
       final written = bd.calls.indexWhere((call) => call.first == 'update');
       expect(
         bd.calls.skip(written + 1).takeWhile((call) => call.first != 'events'),
-        anyElement(bdListArguments),
+        anyElement(bdListArgumentsOf(['t-1'])),
       );
       expect(bd.writes, [
         ['update', '--status=in_progress', '--json', '--', 't-1'],
