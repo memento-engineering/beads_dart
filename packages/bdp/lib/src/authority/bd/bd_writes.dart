@@ -65,7 +65,7 @@ const bdKeyBoundTitle = 'Idempotency key is bound to a different request';
 /// A batch of more operations than one transaction carries.
 const bdTooManyTitle = 'Too many operations';
 
-/// A store that could not be read whole before the write.
+/// A store that could not be read before the write.
 const bdUnreadTitle = 'The bd store could not be read before the write';
 
 /// A number the Scope cannot hold.
@@ -120,7 +120,7 @@ const bdNoIdTitle = 'bd create named no bead';
 /// A create that stood while the merge of its metadata did not.
 const bdStoodTitle = 'The create stood and the merge of its metadata did not';
 
-/// A write the whole reads after it never served.
+/// A write the reads after it never served.
 const bdUnconfirmedTitle = 'bd did not confirm the write';
 
 /// What a failed write through the bd authority was, as
@@ -137,7 +137,7 @@ enum BdWriteFailure {
   /// The bead moved past the expected revision; nothing was written.
   moved,
 
-  /// bd took the write and the whole reads after it never served it, or the
+  /// bd took the write and the reads after it never served it, or the
   /// bead another writer made under a create's id lacks a blocker the create
   /// named; the instance is the bead's URL.
   unconfirmed,
@@ -304,7 +304,7 @@ typedef BdCreatePlan = ({
 /// A change that is exactly one `add` or `replace` at each of
 /// [bdGuardedTextFields] is the guarded text update: one `bd update` setting
 /// all three, made only at an expected revision, which the authority checks
-/// against its whole read before the call.
+/// against its read of the bead before the call.
 ///
 /// Every other change is one `bd update` carrying all its flags, followed
 /// by the status call and then every ship, so one change can close a bead
@@ -787,6 +787,23 @@ bool _isHeld(JsonMap properties) => switch (properties['assignee']) {
 
 /// The prefix bd reserves to its ship verb.
 const _provides = 'provides:';
+
+/// Whether [change] adds a `provides:` label: an operation other than
+/// `remove`, at `/labels` or below it, carries such a label or a list holding
+/// one. Planning such a change looks at every bead for another that holds the
+/// export label.
+bool bdAddsProvides(List<JsonMap> change) => change.any(
+  (operation) =>
+      operation['op'] != 'remove' &&
+      _topToken(operation['path']! as String) == 'labels' &&
+      switch (operation['value']) {
+        final String label => label.startsWith(_provides),
+        final List<Object?> labels => labels.any(
+          (label) => label is String && label.startsWith(_provides),
+        ),
+        _ => false,
+      },
+);
 
 /// The guarded text update of the bead [id] when [operation]'s change is
 /// exactly one `add` or `replace` at each of [bdGuardedTextFields]; null

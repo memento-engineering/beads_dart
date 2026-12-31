@@ -354,6 +354,41 @@ void main() {
       ]);
       expect(second.beads['t-1']!.containsKey('labels'), isFalse);
     });
+
+    test('rows are projected under the evidence given in place of their '
+        'own', () {
+      const rows = <Object?>[
+        {'id': 't-1'},
+      ];
+      final every = projectBdRows(
+        rows,
+        evidence: {bdTextEvidence, ...bdOptionalFields, 'metadata', 'labels'},
+      ).beads['t-1']!;
+      for (final field in bdTextFields) {
+        expect(every[field], '', reason: field);
+      }
+      for (final field in bdOptionalFields) {
+        expect(every.containsKey(field), isTrue, reason: field);
+        expect(every[field], isNull, reason: field);
+      }
+      expect(every['metadata'], <String, Object?>{});
+      expect(every['labels'], isEmpty);
+      final none = projectBdRows(rows, evidence: {}).beads['t-1']!;
+      expect(none, {'id': 't-1'});
+      expect(projectBdRows(rows).beads['t-1'], {'id': 't-1'});
+      final own = projectBdRows([
+        {'id': 't-1', 'title': 'one'},
+      ]).beads['t-1']!;
+      expect(own['notes'], '');
+      expect(own.containsKey('labels'), isFalse);
+    });
+
+    test('the arguments of a narrow read hold one --id naming every bead', () {
+      expect(bdListArgumentsOf(['t-2', 't-1']), [
+        ...bdListArguments,
+        '--id=t-2,t-1',
+      ]);
+    });
   });
 
   group('the bd authority reads', () {
@@ -724,6 +759,356 @@ void main() {
     });
   });
 
+  group('the bd authority reads only the beads asked for', () {
+    late FakeBd bd;
+    late BdScopeAuthority authority;
+    late TestClock clock;
+
+    Map<String, Object?> blocks(String holder, String target) => {
+      'issue_id': holder,
+      'depends_on_id': target,
+      'type': 'blocks',
+    };
+
+    void depend(Row row, List<String> targets) => row
+      ..['dependencies'] = [
+        for (final target in targets) blocks(row['id']! as String, target),
+      ]
+      ..['dependency_count'] = targets.length;
+
+    setUp(() async {
+      clock = TestClock();
+      bd = FakeBd()
+        ..add(
+          't-1',
+          title: 'first',
+          also: {
+            'description': 'd',
+            'design': 'g',
+            'acceptance_criteria': 'a',
+            'notes': 'n',
+            'external_ref': 'ref:1',
+            'await_id': 'w',
+            'close_reason': 'done',
+            'metadata': {'k': 'v'},
+            'labels': ['held'],
+          },
+        )
+        ..add('t-2', title: 'second')
+        ..add('t-3', title: 'third');
+      depend(bd.row('t-3'), ['t-2']);
+      authority = await _open(bd, clock: clock);
+    });
+
+    tearDown(() => authority.close());
+
+    List<Object?> items(BdScopeAuthority over, AuthorityResourceKind kind) =>
+        over.collection(kind).body['items']! as List<Object?>;
+
+    Json properties(String id) =>
+        authority.resource(_bead(id)).body['properties']! as Json;
+
+    /// A second authority over the same store, as it is now.
+    Future<BdScopeAuthority> twin() async {
+      final other = await _open(bd, clock: clock);
+      addTearDown(other.close);
+      return other;
+    }
+
+    /// Reads [ids] on [authority] and the whole store on [other]; expects the
+    /// two to serve the same and [authority] to have taken one whole read, and
+    /// [narrowLists] narrow ones before it.
+    Future<void> readsWhole(
+      BdScopeAuthority other,
+      List<String> ids, {
+      required int narrowLists,
+    }) async {
+      final lists = bd.lists;
+      final narrow = bd.narrow.length;
+      await authority.refreshBeads(ids);
+      expect(bd.lists, lists + 1, reason: 'one whole read');
+      expect(bd.narrow, hasLength(narrow + narrowLists));
+      await other.refresh();
+      for (final kind in [
+        AuthorityResourceKind.bead,
+        AuthorityResourceKind.link,
+      ]) {
+        expect(items(authority, kind), items(other, kind), reason: '$kind');
+      }
+    }
+
+    test('several beads are one --id and no beads run no list', () async {
+      bd.row('t-1')['title'] = 'one';
+      bd.row('t-2')['title'] = 'two';
+      final lists = bd.lists;
+      await authority.refreshBeads(['t-1', 't-2']);
+      expect(bd.narrow, ['t-1,t-2']);
+      expect(bd.calls.last, bdListArgumentsOf(['t-1', 't-2']));
+      expect(properties('t-1')['title'], 'one');
+      expect(properties('t-2')['title'], 'two');
+      expect(bd.lists, lists);
+
+      final calls = bd.calls.length;
+      await authority.refreshBeads(const []);
+      expect(bd.calls, hasLength(calls));
+
+      Future<List<Object?>> ids(List<String> flags) async => [
+        for (final row
+            in (await bd.json([...bdListArguments, ...flags]))! as List)
+          (row as Map<String, Object?>)['id'],
+      ];
+      expect(await ids(['--id=t-1', '--id=t-2']), ['t-2']);
+      expect(await ids(['--id= t-1 ,,t-2']), ['t-1', 't-2']);
+    });
+
+    test('a whole read is taken when an id holds a comma', () async {
+      final other = await twin();
+      bd.add('t,4');
+      await readsWhole(other, ['t,4'], narrowLists: 0);
+    });
+
+    test('a whole read is taken when an id is empty or holds NUL', () async {
+      final other = await twin();
+      bd.row('t-1')['title'] = 'edited';
+      await readsWhole(other, [''], narrowLists: 0);
+      bd.row('t-1')['title'] = 'again';
+      await readsWhole(other, ['t-1', 't\u0000'], narrowLists: 0);
+    });
+
+    test('a whole read is taken when the last read was not taken', () async {
+      final other = await twin();
+      bd.intercept = (arguments) =>
+          arguments.first == 'list' ? const BdOutput(exitCode: 1) : null;
+      await authority.refresh();
+      await other.refresh();
+      bd
+        ..intercept = null
+        ..row('t-1')['title'] = 'edited';
+      await readsWhole(other, ['t-1'], narrowLists: 0);
+    });
+
+    test('a whole read is taken when a bead asked for is gone', () async {
+      final other = await twin();
+      bd.remove('t-2');
+      await readsWhole(other, ['t-2'], narrowLists: 1);
+    });
+
+    test('a whole read is taken when a row carries a field nothing '
+        'evidenced', () async {
+      bd.row('t-1').remove('await_id');
+      await authority.refresh();
+      final other = await twin();
+      bd.row('t-2')['await_id'] = 'later';
+      await readsWhole(other, ['t-2'], narrowLists: 1);
+      expect(properties('t-1').containsKey('await_id'), isTrue);
+    });
+
+    test('a whole read is taken when the last value that evidenced a field is '
+        'dropped', () async {
+      final other = await twin();
+      bd.row('t-1').remove('close_reason');
+      await readsWhole(other, ['t-1'], narrowLists: 1);
+      expect(properties('t-1').containsKey('close_reason'), isFalse);
+    });
+
+    test('a whole read is taken when the last of two narrow reads drops the '
+        'last value that evidenced a field', () async {
+      bd.row('t-2')['close_reason'] = 'also';
+      await authority.refresh();
+      final other = await twin();
+      bd.row('t-1').remove('close_reason');
+      final lists = bd.lists;
+      await authority.refreshBeads(['t-1']);
+      expect(bd.lists, lists);
+      expect(properties('t-1')['close_reason'], isNull);
+      expect(properties('t-1').containsKey('close_reason'), isTrue);
+      bd.row('t-2').remove('close_reason');
+      await readsWhole(other, ['t-2'], narrowLists: 1);
+      expect(properties('t-1').containsKey('close_reason'), isFalse);
+    });
+
+    test('a whole read is taken when a row depends on a bead neither served '
+        'nor answered', () async {
+      final other = await twin();
+      depend(bd.row('t-2'), ['external:proj:cap']);
+      await readsWhole(other, ['t-2'], narrowLists: 1);
+    });
+
+    test('a whole read is taken when a new bead is one a served bead already '
+        'depends on', () async {
+      depend(bd.row('t-2'), ['t-9']);
+      await authority.refresh();
+      final other = await twin();
+      bd.add('t-9');
+      await readsWhole(other, ['t-9'], narrowLists: 0);
+      expect(
+        items(
+          authority,
+          AuthorityResourceKind.link,
+        ).cast<Json>().map((link) => link['target']),
+        contains(_bead('t-9')),
+      );
+    });
+
+    test('a whole read is taken when bd fails the narrow list', () async {
+      final other = await twin();
+      bd.intercept = (arguments) =>
+          arguments.any((argument) => argument.startsWith('--id='))
+          ? const BdOutput(exitCode: 1)
+          : null;
+      bd.row('t-1')['title'] = 'edited';
+      await readsWhole(other, ['t-1'], narrowLists: 1);
+      expect(properties('t-1')['title'], 'edited');
+    });
+
+    test('a whole read is taken when the rows do not project', () async {
+      final other = await twin();
+      bd.row('t-2')['labels'] = [1];
+      final lists = bd.lists;
+      await authority.refreshBeads(['t-2']);
+      expect(bd.lists, lists + 1);
+      expect(bd.narrow, ['t-2']);
+      await other.refresh();
+      for (final over in [authority, other]) {
+        expect(
+          () => over.resource(_bead('t-2')),
+          throwsA(_problem('temporarily-unavailable')),
+        );
+      }
+    });
+
+    test('an omitted field is served as the last whole read\'s evidence '
+        'says', () async {
+      bd.row('t-2')['priority'] = 0;
+      final lists = bd.lists;
+      await authority.refreshBeads(['t-2']);
+      expect(properties('t-2')['priority'], 0);
+      expect(properties('t-2')['notes'], '');
+      expect(properties('t-2')['labels'], isEmpty);
+      expect(properties('t-2')['metadata'], <String, Object?>{});
+      expect(bd.lists, lists);
+
+      final bare = FakeBd()
+        ..add('t-1', title: '')
+        ..add('t-2', title: '');
+      final served = await _open(bare);
+      addTearDown(served.close);
+      bare.row('t-2')['priority'] = 0;
+      await served.refreshBeads(['t-2']);
+      final held = served.resource(_bead('t-2')).body['properties']! as Json;
+      expect(held['priority'], 0);
+      for (final field in ['title', 'notes', 'labels', 'metadata']) {
+        expect(held.containsKey(field), isFalse, reason: field);
+      }
+      expect(bare.lists, 1);
+    });
+
+    test('a changed bead is one change group of that bead and its own '
+        'links', () async {
+      final other = await twin();
+      final mark = _head(authority);
+      clock.now = DateTime.utc(2026, 10, 26, 9, 30);
+      depend(bd.row('t-3'), ['t-2', 't-1']);
+      bd.row('t-1')['title'] = 'unread';
+      final lists = bd.lists;
+      await authority.refreshBeads(['t-3']);
+      final group = _groupsAfter(authority, mark).single;
+      expect(
+        (group['changes']! as List<Object?>).cast<Json>().map(
+          (change) => (change['resource']! as Json)['id'],
+        ),
+        unorderedEquals([_bead('t-3'), '${scope}links/t-3/blocks/t-1']),
+      );
+      expect(
+        (group['events']! as List<Object?>).cast<Json>().first['time'],
+        '2026-10-26T09:30:00Z',
+      );
+      expect(properties('t-1')['title'], 'first');
+      await authority.refreshBeads(['t-3']);
+      expect(_groupsAfter(authority, mark), hasLength(1));
+
+      // The dependency removed and added again, by narrow reads here and by
+      // whole reads on the twin, takes the same Link id.
+      await other.refresh();
+      for (final targets in [
+        ['t-2'],
+        ['t-2', 't-1'],
+      ]) {
+        depend(bd.row('t-3'), targets);
+        await authority.refreshBeads(['t-3']);
+        await other.refresh();
+        expect(
+          items(authority, AuthorityResourceKind.link),
+          items(other, AuthorityResourceKind.link),
+          reason: '$targets',
+        );
+      }
+      // Every list but the whole ones of the twin was narrow.
+      expect(bd.lists, lists + 3);
+    });
+
+    test('refreshBeads waits for the writes queued before it', () async {
+      final held = Completer<void>();
+      bd.hold = (arguments) => arguments.first == 'update' ? held.future : null;
+      var written = false;
+      final writing = authority
+          .mutate('update-bead-properties', {
+            'bead': _bead('t-1'),
+            'change': [
+              {'op': 'replace', 'path': '/priority', 'value': 1},
+            ],
+          }, idempotencyKey: 'k1')
+          .whenComplete(() => written = true);
+      var read = false;
+      final reading = authority.refreshBeads(['t-2']).whenComplete(() {
+        expect(written, isTrue);
+        read = true;
+      });
+      await pumpEventQueue();
+      expect(bd.narrow, isNot(contains('t-2')));
+      expect(read, isFalse);
+      held.complete();
+      expect((await writing).status, 'completed');
+      await reading;
+      expect(bd.calls.last, bdListArgumentsOf(['t-2']));
+    });
+
+    test('narrow reads move neither the safety interval nor the journal '
+        'position', () async {
+      bd.journal = true;
+      final followed = await _open(
+        bd,
+        interval: const Duration(milliseconds: 5),
+        clock: clock,
+      );
+      addTearDown(followed.close);
+      Future<void> until(bool Function() done) async {
+        final waited = Stopwatch()..start();
+        while (!done()) {
+          if (waited.elapsed > const Duration(seconds: 5)) {
+            fail('waited five seconds');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+      }
+
+      final lists = bd.lists;
+      final half = followed.safetyInterval ~/ 2;
+      clock.now = clock.now.add(half);
+      await followed.refreshBeads(['t-1']);
+      expect(bd.narrow, ['t-1']);
+      expect(bd.lists, lists);
+      clock.now = clock.now.add(half);
+      await until(() => bd.lists == lists + 1);
+
+      // No poll can run between this edit and the narrow read of it.
+      await bd.run(['update', '--title=journalled', '--json', '--', 't-1']);
+      await followed.refreshBeads(['t-1']);
+      expect(bd.lists, lists + 1);
+      await until(() => bd.lists == lists + 2);
+    });
+  });
+
   group('the bd authority writes', () {
     late FakeBd bd;
     late BdScopeAuthority authority;
@@ -977,7 +1362,7 @@ void main() {
     test(
       'the guarded text update is one bd update naming description, '
       'design and acceptance in that order, all three even when one is '
-      'unchanged, at an expected revision, confirmed by whole reads',
+      'unchanged, at an expected revision, confirmed by its own read',
       () async {
         bd.row('t-1')['design'] = 'kept design';
         await authority.refresh();
@@ -3463,7 +3848,7 @@ void main() {
           lost('heartbeat $id: issue already claimed by station-b'),
         );
       }
-      expect(bd.lists, lists + 5);
+      expect(bd.lists, lists + 4);
     });
 
     test('close waits for the renewals in flight, and one still waiting runs '
@@ -3811,8 +4196,8 @@ void main() {
       expect(settingReads(), 2);
     });
 
-    test('a write still reads back by its own whole reads, and makes no '
-        'events or config call among its writes', () async {
+    test('a write reads back by its own narrow read, and makes no events or '
+        'config call among its writes', () async {
       final authority = await follow();
       await tails(1);
       final receipt = await authority.mutate('update-bead-properties', {
@@ -3825,7 +4210,7 @@ void main() {
       final written = bd.calls.indexWhere((call) => call.first == 'update');
       expect(
         bd.calls.skip(written + 1).takeWhile((call) => call.first != 'events'),
-        anyElement(bdListArguments),
+        anyElement(bdListArgumentsOf(['t-1'])),
       );
       expect(bd.writes, [
         ['update', '--status=in_progress', '--json', '--', 't-1'],

@@ -14,7 +14,8 @@ register:
   obsoletes: []
   updates: []
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - the-bd-authority-reads-a-written-bead-alone-under-its-last-whole-reads-evidence
   bead: "bdd-cqj"
   legacy-id: null
 ---

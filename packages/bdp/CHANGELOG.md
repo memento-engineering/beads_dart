@@ -8,6 +8,18 @@
   `/`, `\`, a control character or `%` is now percent-encoded twice; every
   other target keeps the identity it had. A Link whose target holds `%` was
   served before and changes identity.
+- The bd authority reads the beads a write concerns, not the whole store
+  (bdd-4ax,
+  `the-bd-authority-reads-a-written-bead-alone-under-its-last-whole-reads-evidence`,
+  accepted). An update is preceded by one narrow `bd list --id=` of its bead,
+  and every write is confirmed by narrow reads of the beads it wrote, so a
+  write's cost no longer grows with the store. A narrow read is projected under
+  the last whole read's evidence, and a whole read is taken in its place
+  whenever it cannot say everything a whole one would. The polls, `refresh()`,
+  the reads before a create and before an update that adds a `provides:` label,
+  and the reads after a refused renewal, a take-back and a refused create stay
+  whole. A new `refreshBeads(ids)` takes a narrow read for a host in the same
+  process.
 
 ## 0.1.0-dev.10
 

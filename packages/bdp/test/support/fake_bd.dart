@@ -69,6 +69,12 @@ final class FakeBd implements BdCli {
         call,
   ];
 
+  /// The text of the `--id=` of every narrow `list` call, in order.
+  List<String> get narrow => [
+    for (final call in calls)
+      if (call.first == 'list') ?_flags(call, 'id').lastOrNull,
+  ];
+
   /// The `bd events tail` calls made so far.
   int get tails => calls.where((call) => call.first == 'events').length;
 
@@ -277,11 +283,21 @@ final class FakeBd implements BdCli {
     return at < 0 || at == arguments.length - 1 ? null : arguments[at + 1];
   }
 
+  /// `bd list`, its `--id=` as bd 1.3.4 takes it: the last one wins, its
+  /// text is split on commas, each part is trimmed and empty parts are
+  /// dropped, and when no part is left nothing is filtered.
   BdOutput _list(List<String> arguments) {
     final ref = _flag(arguments, 'external-ref');
+    final ids = {
+      for (final part
+          in _flags(arguments, 'id').lastOrNull?.split(',') ?? <String>[])
+        if (part.trim().isNotEmpty) part.trim(),
+    };
     return _ok([
       for (final row in rows)
-        if (ref == null || row['external_ref'] == ref) row,
+        if ((ref == null || row['external_ref'] == ref) &&
+            (ids.isEmpty || ids.contains(row['id'])))
+          row,
     ]);
   }
 

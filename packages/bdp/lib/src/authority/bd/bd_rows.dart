@@ -1,5 +1,5 @@
-/// One whole read of a bd store, `bd list --json`, as the bd authority
-/// carries it.
+/// A read of a bd store, `bd list --json`, whole or of named beads, as the bd
+/// authority carries it.
 ///
 /// **What a read carries.** `bd list --json` leaves a field out of a row
 /// when it is empty, so a row without a field does not by itself say
@@ -14,7 +14,9 @@
 /// ([bdEvidencedFields]); otherwise it is left out of every bead and reads
 /// unknown, never empty. `labels` are carried by their own evidence too, and
 /// when some row of the read holds a label, a row that leaves them out holds
-/// them as an empty list. The evidence is taken afresh on every read.
+/// them as an empty list. The evidence is taken afresh on every whole read. A
+/// narrow read, of named beads alone ([bdListArgumentsOf]), cannot show it,
+/// so it is projected under the last whole read's ([bdEvidence]).
 /// Dependencies are carried by their own rule: a row that lists none carries
 /// none only when bd counts none.
 ///
@@ -40,6 +42,17 @@ const bdListArguments = [
   '--sort',
   'id',
   '--json',
+];
+
+/// The arguments of a narrow read, of the beads [ids] alone:
+/// [bdListArguments] followed by exactly one `--id=` that holds every id, in
+/// the order given, joined by commas. The flag is never repeated, since bd
+/// 1.3.4 keeps only the last one. A caller passes at least one id, since an
+/// empty text filters nothing, and no id that holds a comma, on which bd
+/// splits the text.
+List<String> bdListArgumentsOf(Iterable<String> ids) => [
+  ...bdListArguments,
+  '--id=${ids.join(',')}',
 ];
 
 /// The control query an empty read is checked against: the store's
@@ -109,25 +122,38 @@ Set<String> bdEvidencedFields(List<Object?> rows) => {
         if (bdHolds(row[field])) field,
 };
 
+/// What [bdEvidence] names the text fields' evidence by, the five of them one
+/// group.
+const bdTextEvidence = 'text';
+
+/// What [rows] evidence: the fields of [bdEvidencedFields], and
+/// [bdTextEvidence] when [bdCarriesText].
+Set<String> bdEvidence(List<Object?> rows) => {
+  ...bdEvidencedFields(rows),
+  if (bdCarriesText(rows)) bdTextEvidence,
+};
+
 /// One bd dependency: [holder] depends on [target] as [type].
 typedef BdDependency = ({String holder, String type, String target});
 
-/// A whole read projected: each bead's properties by its bd id, in id
+/// A read projected: each bead's properties by its bd id, in id
 /// order, and every dependency the read lists.
 typedef BdRead = ({
   Map<String, JsonMap> beads,
   List<BdDependency> dependencies,
 });
 
-/// [rows], one whole `bd list --json`, projected.
+/// [rows], one `bd list --json`, projected under [evidence], or, when none
+/// is given, under what the rows themselves evidence ([bdEvidence]), as a
+/// whole read is.
 ///
 /// Throws a [FormatException] naming the row's index for a row that is no
 /// object, names no bead, holds labels that are not a list of non-empty
 /// text, or lists a dependency that names no target or type: a read that
 /// cannot be carried whole is not carried at all.
-BdRead projectBdRows(List<Object?> rows) {
-  final evidenced = bdEvidencedFields(rows);
-  final carriesText = bdCarriesText(rows);
+BdRead projectBdRows(List<Object?> rows, {Set<String>? evidence}) {
+  final evidenced = evidence ?? bdEvidence(rows);
+  final carriesText = evidenced.contains(bdTextEvidence);
   final beads = <String, JsonMap>{};
   final dependencies = <BdDependency>[];
   for (final (index, row) in rows.indexed) {

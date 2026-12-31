@@ -16,6 +16,7 @@ import 'dart:io';
 
 import 'package:bdp/bd.dart';
 import 'package:bdp/bdp.dart';
+import 'package:bdp/src/authority/bd/bd_rows.dart' show bdListArgumentsOf;
 import 'package:bdp/src/authority/bd/bd_writes.dart'
     show
         BdUpdatePlan,
@@ -27,6 +28,7 @@ import 'package:bdp/src/authority/operations.dart'
     show CanonicalRef, OperationKind, UpdateProperties;
 import 'package:test/test.dart';
 
+import '../support/fake_bd.dart';
 import '../support/real_bd.dart';
 import '../support/scope.dart';
 
@@ -55,6 +57,7 @@ const _release = <Json>[
 
 void main() {
   group('a claim or a release, planned', _planned);
+  group('over a bd that answers from memory', _fromMemory);
   group('journal off', () => _writes(journal: false));
   group('journal on', () => _writes(journal: true));
 }
@@ -250,6 +253,189 @@ void _planned() {
   });
 }
 
+/// Which beads a write reads, no bd run.
+void _fromMemory() {
+  late FakeBd bd;
+  late BdScopeAuthority authority;
+  late int opened;
+
+  setUp(() async {
+    // Every field bd omits when empty is evidenced by a bead no test writes.
+    bd = FakeBd()
+      ..add('t-1', title: 'the work')
+      ..add(
+        't-8',
+        title: 'a gate',
+        also: {'issue_type': 'gate', 'await_id': 'held'},
+      )
+      ..add(
+        't-9',
+        title: 'the evidence',
+        also: {
+          'status': 'closed',
+          'external_ref': 'ref:9',
+          'close_reason': 'done',
+          'metadata': {'k': 'v'},
+          'labels': ['held'],
+        },
+      );
+    authority = await BdScopeAuthority.open(
+      bd: bd,
+      scope: scope,
+      interval: const Duration(hours: 1),
+    );
+    addTearDown(authority.close);
+    opened = bd.calls.length;
+  });
+
+  /// The calls made since the store was opened.
+  List<List<String>> made() => bd.calls.sublist(opened);
+
+  String url(String id) => '${scope}beads/$id';
+
+  Future<AuthorityReceipt> update(
+    String id,
+    List<Json> change, {
+    String key = 'k',
+    String? expectedRevision,
+  }) => authority.mutate('update-bead-properties', {
+    'bead': url(id),
+    'change': change,
+    'expectedRevision': ?expectedRevision,
+  }, idempotencyKey: key);
+
+  Future<AuthorityReceipt> create(Json properties) => authority.mutate(
+    'create-bead',
+    {'type': authority.beadType, 'properties': properties},
+    idempotencyKey: 'create',
+  );
+
+  test('an update is one narrow list, its call and one narrow list', () async {
+    final narrow = bdListArgumentsOf(['t-1']);
+    for (final (key, change, call) in [
+      (
+        'priority',
+        <Json>[
+          {'op': 'replace', 'path': '/priority', 'value': 1},
+        ],
+        ['update', '--priority=1', '--json', '--', 't-1'],
+      ),
+      (
+        'claim',
+        _claimFor('bdp-test'),
+        ['update', '--claim', '--json', '--', 't-1'],
+      ),
+      (
+        'release',
+        _release,
+        ['unclaim', '--if-assignee=bdp-test', '--json', '--', 't-1'],
+      ),
+      (
+        'close',
+        <Json>[
+          {'op': 'replace', 'path': '/status', 'value': 'closed'},
+          {'op': 'add', 'path': '/close_reason', 'value': 'finished'},
+        ],
+        ['close', '--reason=finished', '--json', '--', 't-1'],
+      ),
+    ]) {
+      opened = bd.calls.length;
+      final receipt = await update('t-1', change, key: key);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(made(), [narrow, call, narrow], reason: key);
+    }
+  });
+
+  for (final (name, metadata, verbs) in <(String, Json?, List<String>)>[
+    ('without metadata', null, ['list', 'create', 'list']),
+    ('with metadata', {'k': 'v'}, ['list', 'create', 'update', 'list']),
+  ]) {
+    test('a create $name is one whole list, its calls and one narrow '
+        'list', () async {
+      final receipt = await create({
+        'title': 'new',
+        'external_ref': 'ref:new',
+        'metadata': ?metadata,
+      });
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect([for (final call in made()) call.first], verbs);
+      expect(made().first, bdListArguments);
+      expect(made().last, bdListArgumentsOf(['t-000']));
+    });
+  }
+
+  test('an update that adds a provides label is one whole list, its calls and '
+      'one narrow list', () async {
+    bd.row('t-1')['status'] = 'closed';
+    await authority.refresh();
+    for (final (key, change) in <(String, Json)>[
+      ('append', {'op': 'add', 'path': '/labels/-', 'value': 'provides:cap'}),
+      (
+        'replace',
+        {
+          'op': 'replace',
+          'path': '/labels',
+          'value': ['export:cap', 'provides:cap', 'provides:other'],
+        },
+      ),
+    ]) {
+      opened = bd.calls.length;
+      final receipt = await update('t-1', [change], key: key);
+      expect(receipt.status, 'completed', reason: '${receipt.json}');
+      expect(
+        [for (final call in made()) call.first],
+        ['list', 'update', 'ship', 'list'],
+        reason: key,
+      );
+      expect(made().first, bdListArguments);
+      expect(made().last, bdListArgumentsOf(['t-1']));
+    }
+  });
+
+  test("a gate's create is confirmed by one narrow list of the gate and the "
+      'bead it blocks', () async {
+    final receipt = await create({
+      'issue_type': 'gate',
+      'await_id': 'key',
+      'blocks': 't-1',
+      'reason': 'why',
+    });
+    expect(receipt.status, 'completed', reason: '${receipt.json}');
+    expect([for (final call in made()) call.first], ['list', 'gate', 'list']);
+    expect(made().first, bdListArguments);
+    expect(made().last, bdListArgumentsOf(['t-000', 't-1']));
+  });
+
+  test('an update at a revision only the narrow read saw pass is '
+      'revision-mismatch', () async {
+    final revision = authority.resource(url('t-1')).body['revision']! as String;
+    bd.row('t-1')['title'] = 'moved behind the authority';
+    final receipt = await update('t-1', [
+      {'op': 'replace', 'path': '/priority', 'value': 1},
+    ], expectedRevision: revision);
+    expect(receipt.status, 'failed');
+    expect(receipt.problem!['code'], 'revision-mismatch');
+    expect(made(), [
+      bdListArgumentsOf(['t-1']),
+    ]);
+  });
+
+  test('an update of a bead made since the last read finds it by a narrow '
+      'list', () async {
+    bd.add('t-5');
+    final receipt = await update('t-5', [
+      {'op': 'replace', 'path': '/priority', 'value': 1},
+    ]);
+    expect(receipt.status, 'completed', reason: '${receipt.json}');
+    final narrow = bdListArgumentsOf(['t-5']);
+    expect(made(), [
+      narrow,
+      ['update', '--priority=1', '--json', '--', 't-5'],
+      narrow,
+    ]);
+  });
+}
+
 /// Every write test, over a store of its own whose events journal is on
 /// when [journal] holds.
 void _writes({required bool journal}) {
@@ -275,14 +461,19 @@ void _writes({required bool journal}) {
 
   /// An authority over the store whose bd writes as [actor], or null with the
   /// test skipped naming why.
-  Future<_Opened?> open({String actor = 'bdp-test'}) async {
+  Future<_Opened?> open({
+    String actor = 'bdp-test',
+    Duration interval = const Duration(milliseconds: 100),
+    Duration? confirmInterval,
+  }) async {
     final cli = await stampedCli(store, absence, actor: actor);
     if (cli == null) return null;
     final bd = RecordingCli(cli);
     final authority = await BdScopeAuthority.open(
       bd: bd,
       scope: scope,
-      interval: const Duration(milliseconds: 100),
+      interval: interval,
+      confirmInterval: confirmInterval,
     );
     final made = (authority: authority, bd: bd);
     opened.add(made);
@@ -1139,6 +1330,55 @@ void _writes({required bool journal}) {
         allOf(contains('assignee mismatch'), contains('station-b')),
       );
       expect(a.bd.writes.last, unclaim('station-a', id));
+      final row = await humanRow(id);
+      expect(row['assignee'], 'station-b');
+      expect(row['status'], 'in_progress');
+    });
+
+    test('a late release after a narrow read leaves the later holder\'s '
+        'claim', () async {
+      Future<_Opened?> station(String actor) => open(
+        actor: actor,
+        interval: const Duration(hours: 1),
+        confirmInterval: const Duration(milliseconds: 100),
+      );
+      final a = await station('station-a');
+      if (a == null) return;
+      final b = await station('station-b');
+      if (b == null) return;
+      final id = await humanCreate(store!, 'reclaimed narrowly');
+      final first = await update(
+        a.authority,
+        id,
+        _claimFor('station-a'),
+        key: 'first',
+      );
+      expect(first.status, 'completed', reason: '${first.json}');
+      await human(store!, ['unclaim', '--force', '--json', '--', id]);
+      final second = await update(
+        b.authority,
+        id,
+        _claimFor('station-b'),
+        key: 'second',
+      );
+      expect(second.status, 'completed', reason: '${second.json}');
+
+      final from = a.bd.calls.length;
+      final refused = await update(a.authority, id, _release, key: 'late');
+      expect(refused.status, 'failed', reason: '${refused.json}');
+      expect(refused.problem!['title'], 'bd refused the write');
+      expect(
+        refused.problem!['detail'],
+        allOf(contains('assignee mismatch'), contains('station-b')),
+      );
+      expect(a.bd.calls.sublist(from), [
+        bdListArgumentsOf([id]),
+        ['unclaim', '--if-assignee=station-a', '--json', '--', id],
+      ]);
+      expect(
+        (await a.authority.readBead(url(id))).properties['assignee'],
+        'station-b',
+      );
       final row = await humanRow(id);
       expect(row['assignee'], 'station-b');
       expect(row['status'], 'in_progress');
