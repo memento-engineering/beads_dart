@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- The bd authority serves a dependency whose target holds a slash (bdd-3by).
+  One such target, `external:beads_dart:bdp/bdd-4ax` for example, made every
+  read and write of the store fail. In a Link's identity, a target that holds
+  `/`, `\`, a control character or `%` is now percent-encoded twice; every
+  other target keeps the identity it had. A Link whose target holds `%` was
+  served before and changes identity.
+
 ## 0.1.0-dev.10
 
 - The bd authority renews claims beside its queue (bdd-e84). The `bd heartbeat`

@@ -437,7 +437,8 @@ bd's own JSON keys:
 
 A record's revision is the projection's content digest, so any change bd
 serves, `updated_at` among them, moves it. Each dependency is a Link at
-`<scope>links/<holder>/<type>/<target>` (each part percent-encoded; a Link a
+`<scope>links/<holder>/<type>/<target>` (each part percent-encoded, and a target
+holding `/`, `\`, a control character or `%` is percent-encoded twice; a Link a
 later read serves again after it left takes `/<n>` from its second
 generation) under the Link Type `<scope>types/dependency/<type>`, installed
 before the first read that holds it. Its source is the holder's URL, and its
