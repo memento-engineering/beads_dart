@@ -16,7 +16,8 @@ register:
     - "grid#the-work-scope-authority-projects-bd-until-bd-speaks-bdp"
   obsoleted-by: null
   updated-by:
-    - "the-bd-authority-writes-a-provides-label-through-bd-ship"
+    - the-bd-authority-reads-a-written-bead-alone-under-its-last-whole-reads-evidence
+    - the-bd-authority-writes-a-provides-label-through-bd-ship
   bead: "bdd-7nl"
   legacy-id: null
 ---
