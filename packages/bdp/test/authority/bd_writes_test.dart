@@ -461,14 +461,19 @@ void _writes({required bool journal}) {
 
   /// An authority over the store whose bd writes as [actor], or null with the
   /// test skipped naming why.
-  Future<_Opened?> open({String actor = 'bdp-test'}) async {
+  Future<_Opened?> open({
+    String actor = 'bdp-test',
+    Duration interval = const Duration(milliseconds: 100),
+    Duration? confirmInterval,
+  }) async {
     final cli = await stampedCli(store, absence, actor: actor);
     if (cli == null) return null;
     final bd = RecordingCli(cli);
     final authority = await BdScopeAuthority.open(
       bd: bd,
       scope: scope,
-      interval: const Duration(milliseconds: 100),
+      interval: interval,
+      confirmInterval: confirmInterval,
     );
     final made = (authority: authority, bd: bd);
     opened.add(made);
@@ -1325,6 +1330,55 @@ void _writes({required bool journal}) {
         allOf(contains('assignee mismatch'), contains('station-b')),
       );
       expect(a.bd.writes.last, unclaim('station-a', id));
+      final row = await humanRow(id);
+      expect(row['assignee'], 'station-b');
+      expect(row['status'], 'in_progress');
+    });
+
+    test('a late release after a narrow read leaves the later holder\'s '
+        'claim', () async {
+      Future<_Opened?> station(String actor) => open(
+        actor: actor,
+        interval: const Duration(hours: 1),
+        confirmInterval: const Duration(milliseconds: 100),
+      );
+      final a = await station('station-a');
+      if (a == null) return;
+      final b = await station('station-b');
+      if (b == null) return;
+      final id = await humanCreate(store!, 'reclaimed narrowly');
+      final first = await update(
+        a.authority,
+        id,
+        _claimFor('station-a'),
+        key: 'first',
+      );
+      expect(first.status, 'completed', reason: '${first.json}');
+      await human(store!, ['unclaim', '--force', '--json', '--', id]);
+      final second = await update(
+        b.authority,
+        id,
+        _claimFor('station-b'),
+        key: 'second',
+      );
+      expect(second.status, 'completed', reason: '${second.json}');
+
+      final from = a.bd.calls.length;
+      final refused = await update(a.authority, id, _release, key: 'late');
+      expect(refused.status, 'failed', reason: '${refused.json}');
+      expect(refused.problem!['title'], 'bd refused the write');
+      expect(
+        refused.problem!['detail'],
+        allOf(contains('assignee mismatch'), contains('station-b')),
+      );
+      expect(a.bd.calls.sublist(from), [
+        bdListArgumentsOf([id]),
+        ['unclaim', '--if-assignee=station-a', '--json', '--', id],
+      ]);
+      expect(
+        (await a.authority.readBead(url(id))).properties['assignee'],
+        'station-b',
+      );
       final row = await humanRow(id);
       expect(row['assignee'], 'station-b');
       expect(row['status'], 'in_progress');
