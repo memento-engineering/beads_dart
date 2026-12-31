@@ -15,6 +15,7 @@ import 'package:bdp/src/authority/bd/bd_writes.dart'
         bdRejectedTitle,
         bdUnconfirmedTitle,
         bdUnrunTitle;
+import 'package:bdp/src/authority/identity.dart' show ScopeAddress;
 import 'package:test/test.dart';
 
 import '../support/fake_bd.dart';
@@ -438,6 +439,107 @@ void main() {
           '${scope}types/dependency/related',
         ]),
       );
+    });
+
+    group('a dependency target as one segment of its Link', () {
+      /// An authority over `t-1` and a `t-2` that `blocks`-depends on each of
+      /// [targets].
+      Future<BdScopeAuthority> depending(List<String> targets) async {
+        final own = FakeBd()
+          ..add('t-1', title: 'first')
+          ..add(
+            't-2',
+            title: 'second',
+            also: {
+              'dependency_count': targets.length,
+              'dependencies': [
+                for (final target in targets)
+                  {
+                    'issue_id': 't-2',
+                    'depends_on_id': target,
+                    'type': 'blocks',
+                  },
+              ],
+            },
+          );
+        final opened = await _open(own);
+        addTearDown(opened.close);
+        return opened;
+      }
+
+      List<Json> linksOf(BdScopeAuthority opened) =>
+          (opened.collection(AuthorityResourceKind.link).body['items']!
+                  as List<Object?>)
+              .cast<Json>();
+
+      Json propertiesOf(BdScopeAuthority opened, String id) =>
+          opened.resource(_bead(id)).body['properties']! as Json;
+
+      test('one that holds a slash is served with its bead, and another bead '
+          'of the read is served and written', () async {
+        const target = 'external:beads_dart:bdp/bdd-4ax';
+        final opened = await depending([target]);
+        expect(propertiesOf(opened, 't-2')['dependencies'], [
+          {'depends_on_id': target, 'type': 'blocks'},
+        ]);
+        final id =
+            '${scope}links/t-2/blocks/'
+            'external%253Abeads_dart%253Abdp%252Fbdd-4ax';
+        final link = linksOf(opened).single;
+        expect(link['id'], id);
+        expect(link['target'], 'urn:bd:external%3Abeads_dart%3Abdp%2Fbdd-4ax');
+        expect(opened.resource(id).body['id'], id);
+        expect(propertiesOf(opened, 't-1')['title'], 'first');
+        final receipt = await opened.mutate('update-bead-properties', {
+          'bead': _bead('t-1'),
+          'change': [
+            {'op': 'replace', 'path': '/status', 'value': 'in_progress'},
+          ],
+        }, idempotencyKey: 'k1');
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expect(propertiesOf(opened, 't-1')['status'], 'in_progress');
+      });
+
+      test('one that holds a separator, a control character or a percent sign '
+          'has a canonical identity no other target has', () async {
+        const segments = {
+          'a/b': 'a%252Fb',
+          'a%2Fb': 'a%25252Fb',
+          r'a\b': 'a%255Cb',
+          'a%b': 'a%2525b',
+          'a\u0000b': 'a%2500b',
+          'a\u001Fb': 'a%251Fb',
+          'a\u007Fb': 'a%257Fb',
+        };
+        final opened = await depending([...segments.keys]);
+        final ids = [for (final link in linksOf(opened)) link['id']! as String];
+        expect(
+          ids,
+          unorderedEquals([
+            for (final segment in segments.values)
+              '${scope}links/t-2/blocks/$segment',
+          ]),
+        );
+        for (final id in ids) {
+          expect(
+            ScopeAddress.idPathProblem(id.substring('${scope}links/'.length)),
+            isNull,
+            reason: id,
+          );
+        }
+      });
+
+      test('one that holds none of them is percent-encoded once', () async {
+        final opened = await depending(['t-1', 'external:genesis:genesis-b61']);
+        expect(
+          {for (final link in linksOf(opened)) link['id']: link['target']},
+          {
+            '${scope}links/t-2/blocks/t-1': _bead('t-1'),
+            '${scope}links/t-2/blocks/external%3Agenesis%3Agenesis-b61':
+                'urn:bd:external%3Agenesis%3Agenesis-b61',
+          },
+        );
+      });
     });
 
     test('discovery validates as Transactional and advertises one '

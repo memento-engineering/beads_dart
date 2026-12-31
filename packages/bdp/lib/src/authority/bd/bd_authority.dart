@@ -826,11 +826,23 @@ final class BdScopeAuthority
 
   static String _segment(String id) => Uri.encodeComponent(id);
 
+  /// The characters a target is percent-encoded twice for: the separators and
+  /// control characters no identity may encode, and `%`.
+  static final _encodedTwice = RegExp(r'[/\\%\x00-\x1F\x7F]');
+
+  /// [target] as the one segment that names it in a Link's identity:
+  /// percent-encoded once, or twice when it holds one of [_encodedTwice].
+  /// Only a segment encoded twice holds `%25`, so no two targets share one.
+  static String _targetSegment(String target) {
+    final once = _segment(target);
+    return target.contains(_encodedTwice) ? _segment(once) : once;
+  }
+
   String _beadUrl(String id) => '${address.beads}${_segment(id)}';
 
   String _linkBase(BdDependency dependency) =>
       '${address.links}${_segment(dependency.holder)}/'
-      '${_segment(dependency.type)}/${_segment(dependency.target)}';
+      '${_segment(dependency.type)}/${_targetSegment(dependency.target)}';
 
   /// The bd id of the served bead at [url], or null.
   String? _bdIdOf(String url) {
