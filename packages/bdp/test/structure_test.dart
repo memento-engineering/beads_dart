@@ -185,6 +185,24 @@ void main() {
     expect(prose, isNot(contains('every call made before it')));
   });
 
+  test('the comments that say how long a take-back waits name its '
+      'startWithin', () {
+    String source(String name) =>
+        File('${_package.path}/lib/src/authority/bd/$name').readAsStringSync();
+    final authority = source('bd_authority.dart');
+    for (final (text, declaration) in [
+      (authority, 'final class BdScopeAuthority'),
+      (authority, 'Future<BdReclaim> reclaimLapsed('),
+      (source('bd_claims.dart'), 'final class BdReclaimFailed'),
+    ]) {
+      expect(
+        _commentAbove(text, declaration),
+        contains('startWithin'),
+        reason: declaration,
+      );
+    }
+  });
+
   test('the README and the changelog say which lease call waits and which '
       'calls overlap', () {
     String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');

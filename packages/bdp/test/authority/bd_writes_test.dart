@@ -1444,6 +1444,7 @@ void _writes({required bool journal}) {
         await a.authority.reclaimLapsed(
           grace: Duration.zero,
           holders: {'renewer-a'},
+          startWithin: const Duration(minutes: 1),
         ),
         reclaimed([]),
       );
@@ -1485,6 +1486,7 @@ void _writes({required bool journal}) {
         await station.authority.reclaimLapsed(
           grace: const Duration(minutes: 5),
           holders: {'lapsed-a'},
+          startWithin: const Duration(minutes: 1),
         ),
         reclaimed([(id: lapsed, previousOwner: 'lapsed-a')]),
       );
@@ -1509,6 +1511,7 @@ void _writes({required bool journal}) {
         await station.authority.reclaimLapsed(
           grace: Duration.zero,
           holders: {'lapsed-a'},
+          startWithin: const Duration(minutes: 1),
         ),
         reclaimed([(id: recent, previousOwner: 'lapsed-a')]),
       );

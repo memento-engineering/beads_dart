@@ -97,7 +97,9 @@ import 'bd_writes.dart';
 /// outside the Scope's mutations and with no receipt. The release patch gives
 /// back only the actor's own claim; [reclaimLapsed] alone gives back
 /// another's, and only once bd finds its lease lapsed. A take-back shares the
-/// queue of the reads and writes, because it changes beads. A renewal runs its
+/// queue of the reads and writes, because it changes beads, and its caller
+/// says in `startWithin` how long it may wait there: one whose turn comes
+/// later takes nothing back. A renewal runs its
 /// `bd heartbeat` beside that queue, at most four at once, so neither waits
 /// for the other; only the whole read that judges a refused one is queued.
 final class BdScopeAuthority
@@ -434,20 +436,39 @@ final class BdScopeAuthority
   /// An authority that is closed or runs bd as no named actor answers it with
   /// no call.
   ///
+  /// [startWithin] is the longest the call may wait for its turn, from when it
+  /// is asked for, on the authority's clock: how long the caller's own reasons
+  /// to take the claims back stay good. One whose turn comes later is
+  /// [BdReclaimFailed] too, and takes nothing back: it runs neither bd nor a
+  /// read. One that waited exactly [startWithin] still runs. It bounds the wait
+  /// and not the run.
+  ///
   /// The [grace] is passed in whole seconds, rounded up. Throws an
-  /// [ArgumentError] before any call when it is negative, when [holders] is
-  /// empty, and when a holder is blank or holds a comma, a double quote, a
-  /// line break or NUL: bd could then take back claims of holders nobody
-  /// named. Unlike the heartbeat of a [renewClaim], it waits for whatever is
-  /// queued before it, because it changes beads.
+  /// [ArgumentError] before any call when it or [startWithin] is negative,
+  /// when [holders] is empty, and when a holder is blank or holds a comma, a
+  /// double quote, a line break or NUL: bd could then take back claims of
+  /// holders nobody named. Unlike the heartbeat of a [renewClaim], it waits for
+  /// whatever is queued before it, because it changes beads.
   @effect
   Future<BdReclaim> reclaimLapsed({
     required Duration grace,
     required Set<String> holders,
+    required Duration startWithin,
   }) async {
     final arguments = bdReclaimArguments(grace: grace, holders: holders);
+    if (startWithin.isNegative) {
+      throw ArgumentError.value(startWithin, 'startWithin', 'is negative');
+    }
+    final asked = _clock.now();
     return _serial(() async {
       if (_noLeaseCall case final why?) return BdReclaimFailed(why);
+      final waited = _clock.now().difference(asked);
+      if (waited > startWithin) {
+        return BdReclaimFailed(
+          'the take-back waited $waited for its turn, longer than the '
+          '$startWithin it was allowed, and bd was not run',
+        );
+      }
       final List<BdLapsedClaim> claims;
       try {
         claims = bdReclaimedOf(await _bd.json(arguments));

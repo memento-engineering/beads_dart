@@ -3538,6 +3538,7 @@ void main() {
     });
 
     const grace = Duration(minutes: 5);
+    const startWithin = Duration(minutes: 10);
 
     Matcher reclaimed(List<BdLapsedClaim> claims, {Object? unread}) =>
         isA<BdReclaimed>()
@@ -3558,6 +3559,7 @@ void main() {
         await authority.reclaimLapsed(
           grace: asked,
           holders: {'station-b', 'station-c'},
+          startWithin: startWithin,
         );
         expect(bd.calls.last, [
           'reclaim',
@@ -3576,7 +3578,11 @@ void main() {
         'read', () async {
       final lists = bd.lists;
       expect(
-        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        await authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: startWithin,
+        ),
         reclaimed([]),
       );
       bd.intercept = (arguments) => arguments.first == 'reclaim'
@@ -3586,7 +3592,11 @@ void main() {
             )
           : null;
       expect(
-        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        await authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: startWithin,
+        ),
         reclaimed([]),
       );
       expect(bd.lists, lists);
@@ -3606,7 +3616,11 @@ void main() {
         {'station-b\u0000'},
       ]) {
         await expectLater(
-          authority.reclaimLapsed(grace: grace, holders: holders),
+          authority.reclaimLapsed(
+            grace: grace,
+            holders: holders,
+            startWithin: startWithin,
+          ),
           throwsArgumentError,
           reason: '$holders',
         );
@@ -3615,6 +3629,7 @@ void main() {
         authority.reclaimLapsed(
           grace: const Duration(seconds: -1),
           holders: {'station-b'},
+          startWithin: startWithin,
         ),
         throwsArgumentError,
       );
@@ -3642,7 +3657,11 @@ void main() {
         bd.intercept = (arguments) =>
             arguments.first == 'reclaim' ? answer() : null;
         expect(
-          await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+          await authority.reclaimLapsed(
+            grace: grace,
+            holders: {'station-b'},
+            startWithin: startWithin,
+          ),
           reclaimFailed(message),
         );
         expect(bd.calls.last.first, 'reclaim');
@@ -3656,7 +3675,11 @@ void main() {
       bd.lapsed.add('t-1');
       final lists = bd.lists;
       expect(
-        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        await authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: startWithin,
+        ),
         reclaimed([(id: 't-1', previousOwner: 'station-b')]),
       );
       expect(bd.lists, lists + 1);
@@ -3674,7 +3697,11 @@ void main() {
         ..intercept = (arguments) =>
             arguments.first == 'list' ? refusal('down') : null;
       expect(
-        await authority.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        await authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: startWithin,
+        ),
         reclaimed([
           (id: 't-1', previousOwner: 'station-b'),
         ], unread: contains('down')),
@@ -3706,6 +3733,7 @@ void main() {
       final takeBack = authority.reclaimLapsed(
         grace: grace,
         holders: {'station-b'},
+        startWithin: startWithin,
       );
       expect((await claim).status, 'completed');
       expect(await renewal, isA<BdClaimRenewed>());
@@ -3795,6 +3823,110 @@ void main() {
       expect(answered, 0);
       held.complete();
       expect(await Future.wait(renewals), everyElement(isA<BdClaimRenewed>()));
+    });
+
+    /// Holds a write open, asks for a take-back of the lapsed claim of `t-2`
+    /// that may wait [startWithin], and lets the write go once the clock has
+    /// moved on by [waited]. Answers the take-back's answer and the calls made
+    /// from the write on, its own read before it left out.
+    Future<(BdReclaim, List<String>)> tookBackAfter(
+      Duration waited, {
+      Future<void> Function(BdScopeAuthority over)? behind,
+    }) async {
+      final clock = TestClock();
+      bd.add('t-2');
+      put('t-2', 'in_progress', 'station-b');
+      bd.lapsed.add('t-2');
+      final over = await _open(bd, clock: clock);
+      addTearDown(over.close);
+      final held = holdEvery('update');
+      final writing = over.mutate('update-bead-properties', {
+        'bead': _bead('t-1'),
+        'change': [
+          {'op': 'replace', 'path': '/priority', 'value': 1},
+        ],
+      }, idempotencyKey: 'held');
+      await turn();
+      expect(bd.calls.last.first, 'update');
+      final calls = bd.calls.length - 1;
+      final takeBack = over.reclaimLapsed(
+        grace: grace,
+        holders: {'station-b'},
+        startWithin: startWithin,
+      );
+      final after = behind?.call(over);
+      clock.now = clock.now.add(waited);
+      await turn();
+      held.complete();
+      expect((await writing).status, 'completed');
+      final answer = await takeBack;
+      await after;
+      return (answer, [for (final call in bd.calls.skip(calls)) call.first]);
+    }
+
+    test('a take-back that waited longer than its startWithin is failed with '
+        'the wait, and runs neither bd nor a read', () async {
+      final (answer, verbs) = await tookBackAfter(
+        startWithin + const Duration(microseconds: 1),
+      );
+      expect(
+        answer,
+        reclaimFailed(
+          allOf(contains('0:10:00.000001'), contains('0:10:00.000000')),
+        ),
+      );
+      // The write and the read that confirms it.
+      expect(verbs, ['update', 'list']);
+      expect(bd.row('t-2')['assignee'], 'station-b');
+    });
+
+    test('a take-back that waited exactly its startWithin runs', () async {
+      final (answer, verbs) = await tookBackAfter(startWithin);
+      expect(answer, reclaimed([(id: 't-2', previousOwner: 'station-b')]));
+      expect(verbs, ['update', 'list', 'reclaim', 'list']);
+    });
+
+    test('a take-back with a negative startWithin throws before any call, and '
+        'one of zero runs when nothing is queued', () async {
+      final calls = bd.calls.length;
+      await expectLater(
+        authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: const Duration(microseconds: -1),
+        ),
+        throwsArgumentError,
+      );
+      expect(bd.calls, hasLength(calls));
+      expect(
+        await authority.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: Duration.zero,
+        ),
+        reclaimed([]),
+      );
+      expect(bd.calls.last.first, 'reclaim');
+    });
+
+    test('the calls queued after a take-back that was not started still '
+        'run', () async {
+      late final BdReclaim second;
+      final (answer, verbs) = await tookBackAfter(
+        const Duration(minutes: 30),
+        behind: (over) async {
+          final refreshed = over.refresh();
+          second = await over.reclaimLapsed(
+            grace: grace,
+            holders: {'station-b'},
+            startWithin: const Duration(hours: 1),
+          );
+          await refreshed;
+        },
+      );
+      expect(answer, reclaimFailed(contains('0:30:00.000000')));
+      expect(second, reclaimed([(id: 't-2', previousOwner: 'station-b')]));
+      expect(verbs, ['update', 'list', 'list', 'reclaim', 'list']);
     });
 
     test('of six renewals four run at once and the others start in order as '
@@ -3901,7 +4033,11 @@ void main() {
         final calls = cli.calls.length;
         expect(await over.renewClaim('t-1'), failed(contains(why)));
         expect(
-          await over.reclaimLapsed(grace: grace, holders: {'station-b'}),
+          await over.reclaimLapsed(
+            grace: grace,
+            holders: {'station-b'},
+            startWithin: startWithin,
+          ),
           reclaimFailed(contains(why)),
         );
         expect(cli.calls, hasLength(calls));
@@ -3916,7 +4052,11 @@ void main() {
         return null;
       };
       expect(
-        await closing.reclaimLapsed(grace: grace, holders: {'station-b'}),
+        await closing.reclaimLapsed(
+          grace: grace,
+          holders: {'station-b'},
+          startWithin: startWithin,
+        ),
         reclaimed([
           (id: 't-1', previousOwner: 'station-b'),
         ], unread: contains('closed')),
