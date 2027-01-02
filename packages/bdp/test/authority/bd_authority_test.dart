@@ -2244,7 +2244,11 @@ void main() {
     test('a create carrying an id over a bd that cannot run takes no read '
         'after it', () async {
       bd.intercept = (arguments) => arguments.first == 'create'
-          ? throw const BdFailure('create', 'bd is not there')
+          ? throw const BdFailure(
+              'create',
+              'bd is not there',
+              mayHaveRun: false,
+            )
           : null;
       final lists = bd.lists;
       final failure = failureOf(await createMine());
@@ -2630,7 +2634,7 @@ void main() {
       expect(unconfirmed.message, contains('metadata.k'));
 
       bd.intercept = (arguments) => arguments.first == 'update'
-          ? throw const BdFailure('update', 'gone')
+          ? throw const BdFailure('update', 'gone', mayHaveRun: false)
           : null;
       final unrun = failureOf(
         await slow.mutate('update-bead-properties', {
@@ -3003,7 +3007,9 @@ void main() {
     });
 
     test('the metadata file is gone once bd cannot be run', () async {
-      watchFile(() => throw const BdFailure('update', 'injected'));
+      watchFile(
+        () => throw const BdFailure('update', 'injected', mayHaveRun: false),
+      );
       final receipt = await update([
         {'op': 'add', 'path': '/metadata/mine', 'value': 'v'},
       ]);
@@ -3500,7 +3506,7 @@ void main() {
       () async {
         put('t-1', 'in_progress', 'station-a');
         bd.intercept = (arguments) => arguments.first == 'heartbeat'
-            ? throw const BdFailure('heartbeat', 'gone')
+            ? throw const BdFailure('heartbeat', 'gone', mayHaveRun: true)
             : null;
         final lists = bd.lists;
         expect(await authority.renewClaim('t-1'), failed('gone'));
@@ -3641,7 +3647,10 @@ void main() {
       BdOutput printed(String text) => BdOutput(exitCode: 0, stdout: text);
       final lists = bd.lists;
       for (final (answer, message) in <(BdOutput Function(), Object)>[
-        (() => throw const BdFailure('reclaim', 'gone'), 'gone'),
+        (
+          () => throw const BdFailure('reclaim', 'gone', mayHaveRun: true),
+          'gone',
+        ),
         (() => refusal('database is locked'), 'database is locked'),
         (() => printed('Reclaimed 1 issue'), isNotEmpty),
         (() => printed(''), isNotEmpty),
@@ -3943,7 +3952,9 @@ void main() {
       held['t-3']!.complete();
       await turn();
       expect(heartbeats(calls), ids.take(5));
-      held['t-2']!.completeError(const BdFailure('heartbeat', 'gone'));
+      held['t-2']!.completeError(
+        const BdFailure('heartbeat', 'gone', mayHaveRun: true),
+      );
       expect(await renewals['t-2'], failed('gone'));
       await turn();
       expect(heartbeats(calls), ids);

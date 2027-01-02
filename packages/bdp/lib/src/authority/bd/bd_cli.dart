@@ -39,14 +39,20 @@ final class BdOutput {
 
 /// A bd call that failed: bd's own [message], as [bdExplain] reads it.
 final class BdFailure implements Exception {
-  /// `bd [verb]` failed with [message].
-  const BdFailure(this.verb, this.message);
+  /// `bd [verb]` failed with [message]; [mayHaveRun] says whether the call
+  /// may have written.
+  const BdFailure(this.verb, this.message, {required this.mayHaveRun});
 
   /// The bd command that failed: its arguments before the first flag.
   final String verb;
 
   /// What bd said.
   final String message;
+
+  /// False only when bd could not be started, so the call wrote nothing. True
+  /// for every other failure, a killed call and an answer that could not be
+  /// read among them: bd may have committed.
+  final bool mayHaveRun;
 
   @override
   String toString() => 'bd $verb failed: $message';
@@ -106,11 +112,17 @@ extension BdCalls on BdCli {
   Future<Object?> json(List<String> arguments) async {
     final output = await run(arguments);
     final verb = bdVerbOf(arguments);
-    if (output.exitCode != 0) throw BdFailure(verb, bdExplain(output));
+    if (output.exitCode != 0) {
+      throw BdFailure(verb, bdExplain(output), mayHaveRun: true);
+    }
     try {
       return jsonDecode(output.stdout);
     } on FormatException catch (error) {
-      throw BdFailure(verb, 'printed no JSON: ${error.message}');
+      throw BdFailure(
+        verb,
+        'printed no JSON: ${error.message}',
+        mayHaveRun: true,
+      );
     }
   }
 
@@ -118,9 +130,13 @@ extension BdCalls on BdCli {
   @effect
   Future<String> version() async {
     final output = await run(const ['version']);
-    if (output.exitCode != 0) throw BdFailure('version', bdExplain(output));
+    if (output.exitCode != 0) {
+      throw BdFailure('version', bdExplain(output), mayHaveRun: true);
+    }
     final line = output.stdout.trim();
-    if (line.isEmpty) throw const BdFailure('version', 'printed nothing');
+    if (line.isEmpty) {
+      throw const BdFailure('version', 'printed nothing', mayHaveRun: true);
+    }
     return line;
   }
 }
@@ -245,7 +261,7 @@ final class BdProcessCli implements BdCli {
         includeParentEnvironment: false,
       );
     } on Object catch (error) {
-      throw BdFailure(verb, 'could not start: $error');
+      throw BdFailure(verb, 'could not start: $error', mayHaveRun: false);
     }
     unawaited(process.stdin.close());
     final stdout = _Output(process.stdout);
@@ -264,6 +280,7 @@ final class BdProcessCli implements BdCli {
       throw BdFailure(
         verb,
         'ran past $bound and a drain of $drainBound, and was killed',
+        mayHaveRun: true,
       );
     }
     // A child bd left behind may hold either output open for as long as it
@@ -281,7 +298,11 @@ final class BdProcessCli implements BdCli {
         stderr: stderr.text,
       );
     } on FormatException catch (error) {
-      throw BdFailure(verb, 'printed text that is not UTF-8: ${error.message}');
+      throw BdFailure(
+        verb,
+        'printed text that is not UTF-8: ${error.message}',
+        mayHaveRun: true,
+      );
     }
   }
 }
