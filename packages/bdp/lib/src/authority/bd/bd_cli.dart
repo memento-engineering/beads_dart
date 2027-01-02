@@ -188,6 +188,11 @@ final class BdProcessCli implements BdCli {
   /// has read and bd's own exit code, a character cut at that point left out.
   /// The child is not signalled, and finds the output closed if it writes to
   /// it later.
+  ///
+  /// That wait is by the clock alone, which cannot tell a child holding an
+  /// output from a held event loop. A loop held past [drainBound] after it
+  /// heard the exit, with bytes still unread, can have an answer cut though no
+  /// child holds it.
   final Duration drainBound;
 
   /// The environment every call runs with.

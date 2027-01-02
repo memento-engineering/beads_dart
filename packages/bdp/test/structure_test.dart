@@ -169,17 +169,6 @@ void main() {
         'Future<BdOutput> run(List<String> arguments) {',
         ['at once', 'may overlap', 'awaits'],
       ),
-      (cli, 'final Duration bound;', ['once bd has exited', '[drainBound]']),
-      (
-        cli,
-        'final Duration drainBound;',
-        ['once bd has exited', '[drainBound]'],
-      ),
-      (
-        cli,
-        'Future<BdOutput> run(List<String> arguments) {',
-        ['once bd has exited', '[drainBound]'],
-      ),
       (
         cli,
         'Future<BdOutput> run(List<String> arguments);',
@@ -194,6 +183,23 @@ void main() {
     final prose = cli.replaceAll('///', ' ').replaceAll(RegExp(r'\s+'), ' ');
     expect(prose, isNot(contains('one at a time')));
     expect(prose, isNot(contains('every call made before it')));
+  });
+
+  test('the comments of the bounds and of run say the wait for the output '
+      'after the exit is bounded', () {
+    final cli = File(
+      '${_package.path}/lib/src/authority/bd/bd_cli.dart',
+    ).readAsStringSync();
+    for (final declaration in [
+      'final Duration bound;',
+      'final Duration drainBound;',
+      'Future<BdOutput> run(List<String> arguments) {',
+    ]) {
+      final comment = _commentAbove(cli, declaration);
+      for (final word in ['once bd has exited', '[drainBound]']) {
+        expect(comment, contains(word), reason: declaration);
+      }
+    }
   });
 
   test('the README and the changelog say which lease call waits and which '
