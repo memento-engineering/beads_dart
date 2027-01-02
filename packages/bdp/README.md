@@ -596,12 +596,31 @@ two are `identity-taken`; a `blocks` bead the read does not serve is
 gate is served under that key with a description ending `Reason: <reason>`
 and the blocked bead lists a dependency on it.
 
+A bd that could not be started is `bd could not be run`: that call wrote
+nothing, and the same key may run again. So may an update whose metadata file
+could not be written. A write call that was killed, or whose answer could not
+be read, may have committed, so it is answered by what the store holds. An
+update makes none of its later calls and is judged by its read-back. A create
+is looked for by its external ref with one whole read, and a gate's create by
+its `await_id`; a bead found goes on as after a success, and two are
+`identity-taken`. A merge is judged by the create's read-back, and fails as a
+failed merge does when the store does not show the metadata or cannot be read.
+A write the store does not show fails with the title `bd gave no usable answer
+and the store does not show the write`, read as `unconfirmed`, and a retry
+under the same key runs again. A retried update writes only what the store
+does not hold of the change its first run planned, so it never removes a
+second label by index; at an `expectedRevision` it is `moved` when part of the
+write changed the bead. The lease calls are apart: see below.
+
 A failed receipt carries only a code a receipt may carry. bd's refusal of a
 call is `validation-failed`, its detail bd's error, read from the JSON
 envelope on stdout, then one on stderr, then stderr's text, then stdout's. A
-merge after a create that fails, a write the read-backs never confirm, and a
-bd that cannot be run are `revision-mismatch` (retry after the state
-changes), naming the bead's URL as `instance`; the failed merge's detail
+merge after a create that fails, a write the read-backs never confirm, a
+write bd gave no usable answer to that the store does not show, and a bd that
+could not be started are `revision-mismatch` (retry after the state changes).
+A failed merge, an unconfirmed write and an unanswered update name the bead's
+URL as `instance`; a create or a gate that was not found, and a bd that could
+not be started, name none. The failed merge's detail
 reads `the create of <id> under external ref <ref> stood and the merge of
 its metadata did not: <bd's error>`, and a retry under the same key runs
 again, finds the bead by its ref, merges, and binds the key to its completed
@@ -612,7 +631,8 @@ A client reads what a failed write was with `bdWriteFailureOf`, exported
 from `package:bdp/bd.dart`, never by a problem's title: it answers a
 `BdWriteFailure` kind (`refused` before any call, `rejected` by bd with bd's
 own words whole, `moved` past the expected revision with nothing written,
-`unconfirmed` by the read-backs, `stood` for a create whose merge failed, and
+`unconfirmed` by the read-backs or by a store that does not show a write bd
+gave no usable answer to, `stood` for a create whose merge failed, and
 `failed` for everything else), a message, and the bead's URL when the
 problem names one.
 
