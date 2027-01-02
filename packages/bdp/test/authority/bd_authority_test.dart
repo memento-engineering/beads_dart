@@ -3376,6 +3376,47 @@ void main() {
         expect(bd.writes.sublist(1), [closeCall]);
       });
 
+      test('a retry that fails again is still planned over what the first run '
+          'saw', () async {
+        bd.row('t-1')['labels'] = ['old', 'keep'];
+        await quick.refresh();
+        const change = <Json>[
+          {'op': 'remove', 'path': '/labels/0'},
+          closing,
+        ];
+        lose('update');
+        expect((await patch(change)).status, 'failed');
+        failBefore('update', _killed('update'));
+        expect((await patch(change)).status, 'failed');
+        bd.intercept = null;
+        final third = await patch(change);
+        expect(third.status, 'completed', reason: '${third.json}');
+        expect(bd.row('t-1')['labels'], ['keep']);
+        expect(bd.row('t-1')['status'], 'closed');
+      });
+
+      test('a retried close with no call left to make still reports a reason '
+          'another actor gave', () async {
+        const change = <Json>[
+          closing,
+          {'op': 'add', 'path': '/close_reason', 'value': 'done'},
+        ];
+        bd.intercept = (arguments) {
+          if (arguments.first != 'close') return null;
+          bd.row('t-1')
+            ..['status'] = 'closed'
+            ..['close_reason'] = 'theirs';
+          throw _killed('close');
+        };
+        expect((await patch(change)).problem!['title'], bdUnansweredTitle);
+        bd.intercept = null;
+        final writes = bd.writes.length;
+        final retried = await patch(change);
+        expect(retried.problem?['title'], bdUnconfirmedTitle);
+        expect(retried.problem!['detail'], endsWith('differ in close_reason'));
+        expect(bd.writes, hasLength(writes));
+      });
+
       test('a retry at an expected revision fails as moved when part of the '
           'write landed', () async {
         final revision =

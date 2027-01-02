@@ -274,6 +274,7 @@ void _retried() {
     List<Json> change, {
     required Json first,
     required Json current,
+    Map<String, Json> served = const {},
   }) => planBdUpdate(
     UpdateProperties(
       0,
@@ -288,6 +289,7 @@ void _retried() {
     't-1',
     current,
     actor: 'station-a',
+    served: served,
     first: first,
   );
 
@@ -430,6 +432,12 @@ void _retried() {
         'status': 'closed',
         'labels': ['export:x', 'provides:x'],
       }),
+      // Another holder of the export label refuses only a ship still to make.
+      served: {
+        't-2': {
+          'labels': ['export:x'],
+        },
+      },
     );
     expect(planned.calls, isEmpty);
   });
