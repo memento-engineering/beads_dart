@@ -42,6 +42,10 @@ final class FakeBd implements BdCli {
   /// Answers a call before the store does; null passes it on.
   BdOutput? Function(List<String> arguments)? intercept;
 
+  /// Asked once the store has done a call: a failure it answers is thrown in
+  /// place of the answer, as for a call bd committed and did not report.
+  BdFailure? Function(List<String> arguments)? lose;
+
   /// The ids of the beads whose claim's lease has lapsed, whatever grace a
   /// `bd reclaim` asks for.
   final Set<String> lapsed = {};
@@ -149,6 +153,12 @@ final class FakeBd implements BdCli {
     calls.add(List.of(arguments));
     if (hold?.call(arguments) case final held?) await held;
     if (intercept?.call(arguments) case final answer?) return answer;
+    final done = _do(arguments);
+    if (lose?.call(arguments) case final lost?) throw lost;
+    return done;
+  }
+
+  BdOutput _do(List<String> arguments) {
     return switch (arguments.first) {
       'version' => BdOutput(exitCode: 0, stdout: '$versionLine\n'),
       'config' => _config(arguments),

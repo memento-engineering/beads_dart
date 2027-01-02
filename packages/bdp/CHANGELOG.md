@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** `BdFailure` requires `mayHaveRun` (bdd-2u0): a caller that
+  makes one passes `false` when bd could not be started, so the call wrote
+  nothing, and `true` for every other failure. A write whose bd call was
+  killed, or whose answer could not be read, is now answered by what the store
+  holds, since bd may have committed: completed when the store shows it, and
+  otherwise failed, read as `unconfirmed` (a create's merge as `stood`). Its
+  key, and the key of a write whose bd could not be started, runs again, and a
+  retried update writes only what the store does not hold.
 - A bd call whose process has exited answers though a child still holds its
   output (bdd-vk1): `BdProcessCli` waits for the end of stdout and stderr for
   at most `drainBound` after the exit, then answers with what it has read and

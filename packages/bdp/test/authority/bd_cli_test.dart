@@ -222,6 +222,45 @@ void main() {
     );
   });
 
+  test('a BdFailure says whether bd may have run', () async {
+    Future<BdFailure> failure(Future<Object?> call) async {
+      try {
+        await call.timeout(_limit);
+      } on BdFailure catch (failure) {
+        return failure;
+      }
+      return fail('the call did not fail');
+    }
+
+    Future<BdProcessCli> printing(String body) async => (await _fake(
+      body,
+    )).cli(const Duration(seconds: 10), const Duration(seconds: 1));
+
+    final missing = BdProcessCli(
+      executable: '/nowhere/bd',
+      workspace: Directory.systemTemp.path,
+      actor: 'test',
+    );
+    expect((await failure(missing.run(['list']))).mayHaveRun, isFalse);
+    final slow = (await _fake('exec sleep 30')).cli(
+      const Duration(milliseconds: 100),
+      const Duration(milliseconds: 100),
+    );
+    final killed = await failure(slow.run(['list']));
+    expect(killed.message, contains('was killed'));
+    expect(killed.mayHaveRun, isTrue);
+    final garbled = await failure(
+      (await printing(r"printf 'ok\377ok'")).run(['list']),
+    );
+    expect(garbled.message, contains('not UTF-8'));
+    expect(garbled.mayHaveRun, isTrue);
+    final refused = await failure((await printing('exit 1')).json(['list']));
+    expect(refused.mayHaveRun, isTrue);
+    final unread = await failure((await printing('printf no')).json(['list']));
+    expect(unread.message, contains('printed no JSON'));
+    expect(unread.mayHaveRun, isTrue);
+  });
+
   test('an authority whose bd left a child holding its output runs its next '
       'call, and closes', () async {
     const bead =

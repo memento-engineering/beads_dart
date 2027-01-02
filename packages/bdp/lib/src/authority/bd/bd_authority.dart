@@ -87,6 +87,14 @@ import 'bd_writes.dart';
 /// that carries an id and that bd refuses takes one whole read, and answers
 /// the bead another writer made under that id and its external ref.
 ///
+/// A write call that was killed, or whose answer could not be read, is
+/// answered by what the store holds, since bd may have committed. An update
+/// makes none of its later calls and is judged by its read-back. A create is
+/// looked for by its external ref, and a gate's create by its `await_id`, with
+/// one whole read, and a merge is judged by the create's read-back. What the
+/// store does not show fails, and the same key runs again, a retried update
+/// writing only what the store does not hold of what its first run planned.
+///
 /// **Leases.** A claim carries a lease its holder must move forward. Two
 /// methods beside the Scope's own serve a host in the same process:
 /// [renewClaim] is `bd heartbeat`, for the claim of the CLI's own actor, and
@@ -1261,8 +1269,11 @@ final class BdScopeAuthority
   /// Decides, in order: the key's spelling (`malformed-request`); an
   /// unserved target or operation (`forbidden`); the request's parse; the
   /// receipt retained under the principal and key (`idempotency-conflict`
-  /// for another request, the receipt for the same one, but for a create
-  /// whose merge failed, which runs again); more than one operation
+  /// for another request, the receipt for the same one, but for a failure
+  /// that runs again: a create whose merge failed or that printed no id, a bd
+  /// that could not be started, a metadata file of an update that could not
+  /// be written, and a write bd gave no usable answer to that the store does
+  /// not show); more than one operation
   /// (`limit-exceeded`, binding no key); then, in the queue, a read before
   /// the write, of the bead for an update and of the whole store for a create
   /// or an update that adds a `provides:` label (`temporarily-unavailable`
@@ -1329,6 +1340,7 @@ final class BdScopeAuthority
   }) async {
     final now = _clock.now();
     final bound = '$principal\n$key';
+    JsonMap? first;
     if (_byKey[bound] case final retained?) {
       if (retained.status == 'failed' && now.isAfter(retained.expiresAt)) {
         _byKey.remove(bound);
@@ -1344,6 +1356,8 @@ final class BdScopeAuthority
           _project(retained, now)!,
           position: _projection.observe().position,
         );
+      } else {
+        first = retained.first;
       }
     }
     if (operations.length > maximumOperations) {
@@ -1384,8 +1398,9 @@ final class BdScopeAuthority
     final expiresAt = now.add(receiptRetention);
     JsonMap receipt;
     var runsAgain = false;
+    JsonMap? planned;
     try {
-      final (outcome, id) = await _write(operation, key, inadmissible);
+      final (outcome, id) = await _write(operation, key, inadmissible, first);
       final after = _projection.observe().position;
       if (after != before) {
         core['requiredPosition'] = after;
@@ -1406,6 +1421,7 @@ final class BdScopeAuthority
       };
     } on _Failed catch (failure) {
       runsAgain = failure.runsAgain;
+      planned = failure.first;
       receipt = {
         ...core,
         'status': 'failed',
@@ -1424,6 +1440,7 @@ final class BdScopeAuthority
       expiresAt: expiresAt,
       receipt: receipt,
       runsAgain: runsAgain,
+      first: planned,
     );
     _byToken[token] = retained;
     _byKey[bound] = retained;
@@ -1443,12 +1460,14 @@ final class BdScopeAuthority
   };
 
   /// Writes [operation] through bd and confirms it; answers its outcome and
-  /// the bd id of its bead, or throws [_Failed].
+  /// the bd id of its bead, or throws [_Failed]. [first] is the properties an
+  /// earlier run of this update under its key was planned over, or null.
   @effect
   Future<(String, String)> _write(
     Operation operation,
     String key,
     Map<String, String> inadmissible,
+    JsonMap? first,
   ) async {
     final prefix = operation.pointer;
     final offending = [
@@ -1472,14 +1491,20 @@ final class BdScopeAuthority
       );
     }
     return switch (operation) {
-      final UpdateProperties update => ('updated', await _update(update)),
+      final UpdateProperties update => (
+        'updated',
+        await _update(update, first),
+      ),
       final CreateBead create => ('created', await _create(create, key)),
       _ => throw _Failed(_unserved(null)),
     };
   }
 
+  /// Writes the update [operation], planned over [first] when it is a retry.
+  /// A failure that may run again carries the properties the first run was
+  /// planned over.
   @effect
-  Future<String> _update(UpdateProperties operation) async {
+  Future<String> _update(UpdateProperties operation, JsonMap? first) async {
     final id = switch (operation.subject) {
       CanonicalRef(:final url) => _bdIdOf(url),
       _ => null,
@@ -1504,43 +1529,90 @@ final class BdScopeAuthority
         ),
       );
     }
+    final properties = record['properties']! as JsonMap;
     final BdUpdatePlan plan;
     try {
       plan = planBdUpdate(
         operation,
         id,
-        record['properties']! as JsonMap,
+        properties,
         actor: _bd.actor,
         served: _served,
+        first: first,
       );
     } on BdWriteRefused catch (refusal) {
       throw _Failed(refusal.problem);
     }
-    for (final call in plan.calls) {
-      if (call.contains(bdMetadataFileArgument)) {
-        await _withMetadataFile(
-          plan.metadata!,
-          (argument) => _call([
-            for (final each in call)
-              each == bdMetadataFileArgument ? argument : each,
-          ], operation),
-          (why) => _Failed(
-            AuthorityProblem(
-              'revision-mismatch',
-              title: bdUnrunTitle,
-              detail: why,
-            ),
-          ),
-        );
-      } else {
-        await _call(call, operation);
-      }
-    }
-    if (plan.calls.isNotEmpty) {
-      await _confirm(id, {id}, _one(plan.differing));
+    try {
+      await _writeUpdate(operation, id, plan, retried: first != null);
+    } on _Failed catch (failure) {
+      if (!failure.runsAgain) rethrow;
+      throw _Failed(
+        failure.problem,
+        runsAgain: true,
+        first: first ?? properties,
+      );
     }
     return id;
   }
+
+  /// Makes the calls of [plan], the update [operation] of the bead [id], and
+  /// confirms them. The first call bd gives no usable answer to is the last
+  /// one made, and the read-back then says what the update is.
+  @effect
+  Future<void> _writeUpdate(
+    UpdateProperties operation,
+    String id,
+    BdUpdatePlan plan, {
+    required bool retried,
+  }) async {
+    try {
+      for (final call in plan.calls) {
+        if (call.contains(bdMetadataFileArgument)) {
+          await _withMetadataFile(
+            plan.metadata!,
+            (argument) => _call([
+              for (final each in call)
+                each == bdMetadataFileArgument ? argument : each,
+            ], operation),
+            (why) => _Failed(
+              AuthorityProblem(
+                'revision-mismatch',
+                title: bdUnrunTitle,
+                detail: why,
+              ),
+              runsAgain: true,
+            ),
+          );
+        } else {
+          await _call(call, operation);
+        }
+      }
+    } on _Unanswered catch (lost) {
+      final (:still, :unread) = await _readBack(id, {id}, _one(plan.differing));
+      if (still.isEmpty) return;
+      final shown = unread == null
+          ? 'reads of bd for $within after the write of $id still differ in '
+                '${still.join(', ')}'
+          : 'the store could not be read after the write of $id: $unread';
+      throw _unanswered('${lost.why}; $shown', instance: _beadUrl(id));
+    }
+    // A retry that found everything held has no call, and is still confirmed.
+    if (retried || plan.calls.isNotEmpty) {
+      await _confirm(id, {id}, _one(plan.differing));
+    }
+  }
+
+  /// A write bd gave no usable answer to that the store does not show.
+  static _Failed _unanswered(String detail, {String? instance}) => _Failed(
+    AuthorityProblem(
+      'revision-mismatch',
+      title: bdUnansweredTitle,
+      detail: detail,
+      instance: instance,
+    ),
+    runsAgain: true,
+  );
 
   /// Writes [text] to a file of its own, in a new directory under the system
   /// temporary directory that only this process's user can read, and runs
@@ -1610,46 +1682,48 @@ final class BdScopeAuthority
     } on BdWriteRefused catch (refusal) {
       throw _Failed(refusal.problem);
     }
-    final found = [
-      for (final MapEntry(key: id, value: properties) in _served.entries)
-        if (properties['external_ref'] == plan.ref) id,
-    ];
-    if (found.length > 1) {
-      throw _Failed(
-        AuthorityProblem(
-          'identity-taken',
-          title: bdRefTakenTitle,
-          detail: 'bd holds ${found.join(', ')} under external ref ${plan.ref}',
-          pointer: '${operation.pointer}/properties',
-        ),
-      );
-    }
     final String id;
-    if (found.isNotEmpty) {
-      id = found.single;
+    if (_underRef(operation, plan.ref) case final found?) {
+      id = found;
     } else {
       final asked = plan.id;
       if (asked != null) _refuseTaken(operation, asked, plan.ref);
-      final output = await _ran(plan.create);
-      if (output.exitCode != 0) {
-        final refusal = _refusal(output, operation);
-        if (asked == null) throw refusal;
-        return _madeByAnother(operation, plan, asked, refusal);
+      BdOutput? output;
+      String? lost;
+      try {
+        output = await _ran(plan.create);
+      } on _Unanswered catch (unanswered) {
+        lost = unanswered.why;
       }
-      final created = _createdId(output);
-      if (created == null) {
-        throw _Failed(
-          AuthorityProblem(
-            'revision-mismatch',
-            title: bdNoIdTitle,
-            detail:
-                'bd create under external ref ${plan.ref} printed no id; '
-                'a retry under the same key finds the bead by that ref',
-          ),
-          runsAgain: true,
+      if (output == null) {
+        id = await _lookFor(
+          () => _underRef(operation, plan.ref),
+          lost: lost!,
+          call: 'create',
+          bead: 'bead',
+          under: 'external ref ${plan.ref}',
         );
+      } else {
+        if (output.exitCode != 0) {
+          final refusal = _refusal(output, operation);
+          if (asked == null) throw refusal;
+          return _madeByAnother(operation, plan, asked, refusal);
+        }
+        final created = _createdId(output);
+        if (created == null) {
+          throw _Failed(
+            AuthorityProblem(
+              'revision-mismatch',
+              title: bdNoIdTitle,
+              detail:
+                  'bd create under external ref ${plan.ref} printed no id; '
+                  'a retry under the same key finds the bead by that ref',
+            ),
+            runsAgain: true,
+          );
+        }
+        id = created;
       }
-      id = created;
     }
     final served = _served[id];
     final merge = <String, Object?>{
@@ -1659,21 +1733,128 @@ final class BdScopeAuthority
           entry: value,
     };
     if (merge.isNotEmpty) {
+      String? lost;
       final output = await _withMetadataFile(jsonEncode(merge), (
         argument,
       ) async {
         try {
           return await _bd.run(['update', argument, '--json', '--', id]);
         } on BdFailure catch (failure) {
-          throw _mergeFailed(id, plan.ref, failure.message);
+          if (!failure.mayHaveRun) {
+            throw _mergeFailed(id, plan.ref, failure.message);
+          }
+          lost = failure.message;
+          return null;
         }
       }, (why) => _mergeFailed(id, plan.ref, why));
+      if (output == null) {
+        await _judgeMerge(id, plan, lost!);
+        return id;
+      }
       if (output.exitCode != 0) {
         throw _mergeFailed(id, plan.ref, bdExplain(output));
       }
     }
     await _confirm(id, {id}, _one(plan.differing));
     return id;
+  }
+
+  /// Judges the create of [id] whose merge bd gave no usable answer to, for
+  /// [lost], by the create's read-back. The create is known to stand, so a
+  /// store that does not show the merged metadata, or cannot be read, fails
+  /// it as stood; one that differs in other fields alone fails it as any
+  /// read-back does.
+  @effect
+  Future<void> _judgeMerge(String id, BdCreatePlan plan, String lost) async {
+    final (:still, :unread) = await _readBack(id, {id}, _one(plan.differing));
+    if (still.isEmpty) return;
+    if (unread != null) {
+      throw _mergeFailed(
+        id,
+        plan.ref,
+        '$lost; the store could not be read after it: $unread',
+      );
+    }
+    final unmerged = still.any(
+      (field) => field.startsWith('metadata.') || field == _theBead,
+    );
+    if (unmerged) {
+      throw _mergeFailed(
+        id,
+        plan.ref,
+        '$lost; reads of bd for $within after it still differ in '
+        '${still.join(', ')}',
+      );
+    }
+    throw _unconfirmed(id, still);
+  }
+
+  /// The one served bead under the external ref [ref], or null when none is;
+  /// fails [operation] when more than one is.
+  String? _underRef(CreateBead operation, String ref) => _onlyOne(
+    operation,
+    [
+      for (final MapEntry(key: id, value: properties) in _served.entries)
+        if (properties['external_ref'] == ref) id,
+    ],
+    title: bdRefTakenTitle,
+    under: 'external ref $ref',
+  );
+
+  /// The one served gate under the `await_id` [key], or null when none is;
+  /// fails [operation] when more than one is.
+  String? _underKey(CreateBead operation, String key) => _onlyOne(
+    operation,
+    [
+      for (final MapEntry(key: id, value: properties) in _served.entries)
+        if (properties['issue_type'] == 'gate' && properties['await_id'] == key)
+          id,
+    ],
+    title: bdGateTakenTitle,
+    under: 'await_id $key',
+  );
+
+  static String? _onlyOne(
+    CreateBead operation,
+    List<String> found, {
+    required String title,
+    required String under,
+  }) {
+    if (found.length > 1) {
+      throw _Failed(
+        AuthorityProblem(
+          'identity-taken',
+          title: title,
+          detail: 'bd holds ${found.join(', ')} under $under',
+          pointer: '${operation.pointer}/properties',
+        ),
+      );
+    }
+    return found.firstOrNull;
+  }
+
+  /// What follows a [call] that bd gave no usable answer to, for [lost]: one
+  /// whole read, and in it the [find] of the [bead] it would have made
+  /// [under] its ref or key. Fails, to run again, when there is none or no
+  /// read.
+  @effect
+  Future<String> _lookFor(
+    String? Function() find, {
+    required String lost,
+    required String call,
+    required String bead,
+    required String under,
+  }) async {
+    final why = await _readAfterCall();
+    if (why == null) {
+      if (find() case final made?) return made;
+    }
+    throw _unanswered(
+      why == null
+          ? '$lost; the read after it serves no $bead under $under'
+          : '$lost; the store could not be read after the $call under $under: '
+                '$why',
+    );
   }
 
   /// Fails [operation] when the create under [ref] may not ask bd for [id]:
@@ -1766,22 +1947,7 @@ final class BdScopeAuthority
     } on BdWriteRefused catch (refusal) {
       throw _Failed(refusal.problem);
     }
-    final found = [
-      for (final MapEntry(key: id, value: properties) in _served.entries)
-        if (properties['issue_type'] == 'gate' &&
-            properties['await_id'] == plan.key)
-          id,
-    ];
-    if (found.length > 1) {
-      throw _Failed(
-        AuthorityProblem(
-          'identity-taken',
-          title: bdGateTakenTitle,
-          detail: 'bd holds ${found.join(', ')} under await_id ${plan.key}',
-          pointer: '${operation.pointer}/properties',
-        ),
-      );
-    }
+    final found = _underKey(operation, plan.key);
     if (!_served.containsKey(plan.blocks)) {
       throw _Failed(
         AuthorityProblem(
@@ -1793,23 +1959,40 @@ final class BdScopeAuthority
       );
     }
     final String id;
-    if (found.isNotEmpty) {
-      id = found.single;
+    if (found != null) {
+      id = found;
     } else {
-      final created = _createdId(await _call(plan.create, operation));
-      if (created == null) {
-        throw _Failed(
-          AuthorityProblem(
-            'revision-mismatch',
-            title: bdNoIdTitle,
-            detail:
-                'bd gate create under await_id ${plan.key} printed no id; a '
-                'retry under the same key finds the gate by that key',
-          ),
-          runsAgain: true,
-        );
+      BdOutput? output;
+      String? lost;
+      try {
+        output = await _call(plan.create, operation);
+      } on _Unanswered catch (unanswered) {
+        lost = unanswered.why;
       }
-      id = created;
+      if (output == null) {
+        id = await _lookFor(
+          () => _underKey(operation, plan.key),
+          lost: lost!,
+          call: 'gate create',
+          bead: 'gate',
+          under: 'await_id ${plan.key}',
+        );
+      } else {
+        final created = _createdId(output);
+        if (created == null) {
+          throw _Failed(
+            AuthorityProblem(
+              'revision-mismatch',
+              title: bdNoIdTitle,
+              detail:
+                  'bd gate create under await_id ${plan.key} printed no id; a '
+                  'retry under the same key finds the gate by that key',
+            ),
+            runsAgain: true,
+          );
+        }
+        id = created;
+      }
     }
     await _confirm(id, {id, plan.blocks}, plan.differing);
     return id;
@@ -1850,19 +2033,22 @@ final class BdScopeAuthority
     return output;
   }
 
-  /// What bd printed for [call], whatever it exited with; fails when bd did
-  /// not run.
+  /// What bd printed for [call], whatever it exited with. Fails, to run
+  /// again, when bd could not be started, and throws [_Unanswered] when bd may
+  /// have run and gave no usable answer.
   @effect
   Future<BdOutput> _ran(List<String> call) async {
     try {
       return await _bd.run(call);
     } on BdFailure catch (failure) {
+      if (failure.mayHaveRun) throw _Unanswered(failure.message);
       throw _Failed(
         AuthorityProblem(
           'revision-mismatch',
           title: bdUnrunTitle,
           detail: failure.message,
         ),
+        runsAgain: true,
       );
     }
   }
@@ -1883,18 +2069,45 @@ final class BdScopeAuthority
     );
   }
 
+  /// What differs when the bead itself is not served.
+  static const _theBead = 'the bead itself';
+
   /// [differing] over the bead it confirms alone.
   static BdServedDiffering _one(BdDiffering differing) =>
       (id, served) => switch (served[id]) {
-        null => const ['the bead itself'],
+        null => const [_theBead],
         final bead => differing(bead),
       };
 
-  /// Reads the beads [reads] every [confirmInterval] until the store holds
-  /// every field [differing] checks of the write of the bead [id], or [within]
-  /// elapses.
+  /// [_readBack], failing the write of the bead [id] as unconfirmed when a
+  /// field still differs.
   @effect
   Future<void> _confirm(
+    String id,
+    Set<String> reads,
+    BdServedDiffering differing,
+  ) async {
+    final (:still, unread: _) = await _readBack(id, reads, differing);
+    if (still.isNotEmpty) throw _unconfirmed(id, still);
+  }
+
+  _Failed _unconfirmed(String id, List<String> still) => _Failed(
+    AuthorityProblem(
+      'revision-mismatch',
+      title: bdUnconfirmedTitle,
+      detail:
+          'reads of bd for $within after the write of $id still '
+          'differ in ${still.join(', ')}',
+      instance: _beadUrl(id),
+    ),
+  );
+
+  /// Reads the beads [reads] every [confirmInterval] until the store holds
+  /// every field [differing] checks of the write of the bead [id], or [within]
+  /// elapses. Answers the fields that still differ, empty once the store holds
+  /// them all, and why the last read could not be taken, or null when it was.
+  @effect
+  Future<({List<String> still, String? unread})> _readBack(
     String id,
     Set<String> reads,
     BdServedDiffering differing,
@@ -1904,18 +2117,12 @@ final class BdScopeAuthority
       await _readBeads(reads);
       final still = _unavailable == null
           ? differing(id, _served)
-          : const ['the bead itself'];
-      if (still.isEmpty) return;
+          : const [_theBead];
+      if (still.isEmpty) return (still: still, unread: null);
       if (elapsed.elapsed >= within || _closed) {
-        throw _Failed(
-          AuthorityProblem(
-            'revision-mismatch',
-            title: bdUnconfirmedTitle,
-            detail:
-                'reads of bd for $within after the write of $id still '
-                'differ in ${still.join(', ')}',
-            instance: _beadUrl(id),
-          ),
+        return (
+          still: still,
+          unread: _closed ? 'the authority is closed' : _unavailable,
         );
       }
       await Future<void>.delayed(confirmInterval);
@@ -1937,15 +2144,27 @@ typedef _Link = ({String type, String source, String target});
 typedef _Record = ({int seq, String ts});
 
 /// An admitted operation that failed: its receipt carries [problem].
-/// [runsAgain] marks a failure a retry under the same key runs again.
+/// [runsAgain] marks a failure a retry under the same key runs again, and
+/// [first] holds, for such a failure of an update, the bead's properties its
+/// first run was planned over.
 final class _Failed implements Exception {
-  const _Failed(this.problem, {this.runsAgain = false});
+  const _Failed(this.problem, {this.runsAgain = false, this.first});
 
   final AuthorityProblem problem;
   final bool runsAgain;
+  final JsonMap? first;
 }
 
-/// A receipt bound to its principal and key.
+/// A write call that may have run and gave no usable answer, [why] the
+/// `BdFailure`'s message. Every write catches it and asks the store.
+final class _Unanswered implements Exception {
+  const _Unanswered(this.why);
+
+  final String why;
+}
+
+/// A receipt bound to its principal and key, with, for a failed update that
+/// runs again, the properties its first run was planned over.
 final class _Retained {
   const _Retained({
     required this.token,
@@ -1955,6 +2174,7 @@ final class _Retained {
     required this.expiresAt,
     required this.receipt,
     required this.runsAgain,
+    required this.first,
   });
 
   final String token;
@@ -1964,6 +2184,7 @@ final class _Retained {
   final DateTime expiresAt;
   final JsonMap receipt;
   final bool runsAgain;
+  final JsonMap? first;
 }
 
 /// The projection's clock: the instant a read returned while that read is
