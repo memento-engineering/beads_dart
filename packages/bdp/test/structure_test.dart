@@ -185,6 +185,51 @@ void main() {
     expect(prose, isNot(contains('every call made before it')));
   });
 
+  test('the comments that say how long a take-back waits name its '
+      'startWithin', () {
+    String source(String name) =>
+        File('${_package.path}/lib/src/authority/bd/$name').readAsStringSync();
+    final authority = source('bd_authority.dart');
+    for (final (text, declaration) in [
+      (authority, 'final class BdScopeAuthority'),
+      (authority, 'Future<BdReclaim> reclaimLapsed('),
+      (source('bd_claims.dart'), 'final class BdReclaimFailed'),
+    ]) {
+      expect(
+        _commentAbove(text, declaration),
+        contains('startWithin'),
+        reason: declaration,
+      );
+    }
+  });
+
+  test('the README and the changelog say how long a take-back may wait', () {
+    String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');
+    String file(String name) =>
+        File('${_package.path}/$name').readAsStringSync();
+    final readme = prose(file('README.md'));
+    for (final words in [
+      '`reclaimLapsed(grace:, holders:, startWithin:)`',
+      'whose turn comes later than `startWithin` takes nothing back',
+      'answers `BdReclaimFailed` with how long it waited',
+    ]) {
+      expect(readme, contains(words));
+    }
+    // The entry alone, under whatever heading a release has given it.
+    final entry = prose(
+      file('CHANGELOG.md')
+          .split(RegExp(r'^(?=- |## )', multiLine: true))
+          .singleWhere((part) => part.contains('(bdd-ern,')),
+    );
+    for (final words in [
+      '`reclaimLapsed` requires `startWithin`',
+      'whose turn comes later runs neither bd nor a read',
+      'answers `BdReclaimFailed`, with how long it waited',
+    ]) {
+      expect(entry, contains(words));
+    }
+  });
+
   test('the README and the changelog say which lease call waits and which '
       'calls overlap', () {
     String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');

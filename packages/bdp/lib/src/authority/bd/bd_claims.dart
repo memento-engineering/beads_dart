@@ -68,11 +68,14 @@ final class BdReclaimed extends BdReclaim {
   final String? unread;
 }
 
-/// bd did not run, refused, or printed an answer that cannot be read.
+/// bd did not run, refused, or printed an answer that cannot be read. A call
+/// that waited for its turn longer than its `startWithin` does not run bd, and
+/// took nothing back.
 ///
-/// It does not say that nothing was taken back: a bd killed as it ran may
-/// have done its work. The authority's next whole read serves whatever bd
-/// did, and a repeated call takes back only what is still held and lapsed.
+/// Otherwise it does not say that nothing was taken back: a bd killed as it
+/// ran may have done its work. The authority's next whole read serves
+/// whatever bd did, and a repeated call takes back only what is still held and
+/// lapsed.
 final class BdReclaimFailed extends BdReclaim {
   /// The take-back failed because of [message].
   const BdReclaimFailed(this.message);
