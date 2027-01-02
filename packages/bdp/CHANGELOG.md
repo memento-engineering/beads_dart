@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A bd call whose process has exited answers though a child still holds its
+  output (bdd-vk1): `BdProcessCli` waits for the end of stdout and stderr for
+  at most `drainBound` after the exit, then answers with what it has read and
+  bd's own exit code. Before, a child bd left behind held the call, and every
+  later read and write of the authority, for as long as it lived. The child is
+  not signalled.
 - **Breaking:** `reclaimLapsed` requires `startWithin`, the longest the
   take-back may wait for its turn in the authority's queue (bdd-ern,
   `a-take-back-runs-only-within-the-wait-its-caller-allows`, accepted). One

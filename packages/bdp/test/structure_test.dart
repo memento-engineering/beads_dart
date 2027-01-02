@@ -185,6 +185,23 @@ void main() {
     expect(prose, isNot(contains('every call made before it')));
   });
 
+  test('the comments of the bounds and of run say the wait for the output '
+      'after the exit is bounded', () {
+    final cli = File(
+      '${_package.path}/lib/src/authority/bd/bd_cli.dart',
+    ).readAsStringSync();
+    for (final declaration in [
+      'final Duration bound;',
+      'final Duration drainBound;',
+      'Future<BdOutput> run(List<String> arguments) {',
+    ]) {
+      final comment = _commentAbove(cli, declaration);
+      for (final word in ['once bd has exited', '[drainBound]']) {
+        expect(comment, contains(word), reason: declaration);
+      }
+    }
+  });
+
   test('the comments that say how long a take-back waits name its '
       'startWithin', () {
     String source(String name) =>

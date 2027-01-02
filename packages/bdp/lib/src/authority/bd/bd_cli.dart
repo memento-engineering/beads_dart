@@ -167,6 +167,9 @@ final class BdProcessCli implements BdCli {
   final String actor;
 
   /// How long one call may run before it is drained.
+  ///
+  /// It bounds bd's own run. The wait for bd's output
+  /// once bd has exited is bounded by [drainBound].
   final Duration bound;
 
   /// How long a call that ran past [bound] is still read for before it is
@@ -177,8 +180,19 @@ final class BdProcessCli implements BdCli {
   /// but the loop has heard neither. So at the bound bd's output is still
   /// read, and bd exiting within [drainBound] wins: its answer is returned
   /// whole. A bd still running after it is killed, so bd's exit is waited
-  /// for at most [bound] and [drainBound] together. (Its output is read to
-  /// its end, so a child bd leaves holding stdout open is waited for.)
+  /// for at most [bound] and [drainBound] together.
+  ///
+  /// It also bounds the wait for bd's output
+  /// once bd has exited: a child bd left behind may hold stdout or stderr
+  /// open. After [drainBound] the call stops reading and answers with what it
+  /// has read and bd's own exit code, a character cut at that point left out.
+  /// The child is not signalled, and finds the output closed if it writes to
+  /// it later.
+  ///
+  /// That wait is by the clock alone, which cannot tell a child holding an
+  /// output from a held event loop. A loop held past [drainBound] after it
+  /// heard the exit, with bytes still unread, can have an answer cut though no
+  /// child holds it.
   final Duration drainBound;
 
   /// The environment every call runs with.
@@ -195,6 +209,10 @@ final class BdProcessCli implements BdCli {
 
   /// Runs `bd` with [arguments] at once, whatever other calls are running: it
   /// may overlap them, and a caller that needs an order awaits each call.
+  ///
+  /// A bd that has exited is answered, whatever a child of it still holds:
+  /// the wait for its output
+  /// once bd has exited is bounded by [drainBound].
   ///
   /// Throws an [ArgumentError] when an argument holds NUL, before anything
   /// runs, and a [BdFailure] when bd cannot be started or is still running
@@ -230,8 +248,8 @@ final class BdProcessCli implements BdCli {
       throw BdFailure(verb, 'could not start: $error');
     }
     unawaited(process.stdin.close());
-    final stdout = _bytes(process.stdout);
-    final stderr = _bytes(process.stderr);
+    final stdout = _Output(process.stdout);
+    final stderr = _Output(process.stderr);
     final int exitCode;
     try {
       exitCode = await process.exitCode.timeout(
@@ -248,28 +266,68 @@ final class BdProcessCli implements BdCli {
         'ran past $bound and a drain of $drainBound, and was killed',
       );
     }
+    // A child bd left behind may hold either output open for as long as it
+    // lives, so their ends are waited for no longer than the drain.
+    await Future.wait([
+      stdout.ended,
+      stderr.ended,
+    ]).timeout(drainBound, onTimeout: () => const []);
+    stdout.stop();
+    stderr.stop();
     try {
       return BdOutput(
         exitCode: exitCode,
-        stdout: utf8.decode(await stdout),
-        stderr: utf8.decode(await stderr),
+        stdout: stdout.text,
+        stderr: stderr.text,
       );
     } on FormatException catch (error) {
       throw BdFailure(verb, 'printed text that is not UTF-8: ${error.message}');
     }
   }
+}
 
-  /// Every byte [stream] carries; what it carried so far when it fails,
-  /// which the exit code and the other stream then explain.
-  static Future<List<int>> _bytes(Stream<List<int>> stream) async {
-    final bytes = <int>[];
-    try {
-      await for (final chunk in stream) {
-        bytes.addAll(chunk);
-      }
-    } on Object {
-      return bytes;
-    }
-    return bytes;
+/// One output of a bd call, read from the moment it is made.
+final class _Output {
+  _Output(Stream<List<int>> stream) {
+    _listening = stream.listen(
+      _bytes.addAll,
+      // What was read before a failure is kept: the exit code and the other
+      // output then explain it.
+      onError: (Object _) => _end(),
+      onDone: _end,
+      cancelOnError: true,
+    );
+  }
+
+  final _bytes = <int>[];
+  final _ended = Completer<void>();
+  late final StreamSubscription<List<int>> _listening;
+  var _cut = false;
+
+  /// Completes, never with an error, once the output has ended or failed.
+  Future<void> get ended => _ended.future;
+
+  void _end() {
+    if (!_ended.isCompleted) _ended.complete();
+  }
+
+  /// Stops reading an output that has not ended, which cuts it here.
+  void stop() {
+    if (_ended.isCompleted) return;
+    _cut = true;
+    unawaited(_listening.cancel());
+  }
+
+  /// What was read, decoded; a character [stop] cut through is left out.
+  ///
+  /// Throws a [FormatException] when it is not UTF-8 otherwise.
+  String get text {
+    if (!_cut) return utf8.decode(_bytes);
+    final text = StringBuffer();
+    // Never closed: closing is what refuses an unfinished last character.
+    utf8.decoder
+        .startChunkedConversion(StringConversionSink.fromStringSink(text))
+        .add(_bytes);
+    return text.toString();
   }
 }
