@@ -627,7 +627,7 @@ HTTP.
 | Method | bd call | Answer |
 |---|---|---|
 | `renewClaim(id)` | `bd heartbeat --json -- <id>`, as the CLI's actor | `BdClaimRenewed`; `BdClaimLost`, with bd's own text; or `BdClaimRenewalFailed`, with why |
-| `reclaimLapsed(grace:, holders:)` | `bd reclaim --older-than=<n>s --assignee=<holder> ... --json`, one `--assignee` for each holder | `BdReclaimed`, with each bead's id and previous owner; or `BdReclaimFailed`, with why |
+| `reclaimLapsed(grace:, holders:, startWithin:)` | `bd reclaim --older-than=<n>s --assignee=<holder> ... --json`, one `--assignee` for each holder | `BdReclaimed`, with each bead's id and previous owner; or `BdReclaimFailed`, with why |
 
 A renewal that succeeds changes nothing served and takes no read. One that bd
 refuses is judged by one whole read, which waits its turn among the reads and
@@ -642,20 +642,28 @@ of each bead to `open` and removes its `assignee`, with no mutation and no
 receipt, and one whole read then serves them before the answer. When that
 read cannot be taken, the answer still names every claim and its `unread`
 says why. `grace` is passed in whole seconds, rounded up. An `ArgumentError`
-refuses, before any call, a negative `grace`, no holders, and a holder that
-is blank or holds a comma, a double quote, a line break or NUL.
+refuses, before any call, a negative `grace` or `startWithin`, no holders, and
+a holder that is blank or holds a comma, a double quote, a line break or NUL.
 `--any-replica` is never passed. A failed take-back does not say that nothing
 was taken back: the next whole read serves whatever bd did, and a repeated
 call takes back only what is still held and lapsed.
 
 A take-back waits for the reads and writes queued before it, because it
-changes beads. The `bd heartbeat` of a renewal does not, and none of them waits
-for it: it runs beside them, at most four at once, and a further one starts
-when an earlier one ends. A renewal asked for beside the claim it renews may
+changes beads, and runs only when its turn comes within its `startWithin`. The
+`bd heartbeat` of a renewal does not wait, and none of them waits for it: it
+runs beside them, at most four at once, and a further one starts when an
+earlier one ends. A renewal asked for beside the claim it renews may
 run first and be refused, so a caller awaits its claim before it renews, and
 renews well inside the lease. A closed authority, and one whose actor is empty,
 answers failed to both and runs nothing. Closing waits for the renewals in
 flight.
+
+`startWithin` is the longest a take-back may wait for its turn, on the
+authority's clock from when it is asked for: how long the caller's own reasons
+to take the claims back stay good. A take-back whose turn comes later than
+`startWithin` takes nothing back: it runs neither bd nor a read, and answers
+`BdReclaimFailed` with how long it waited. One that waited exactly that long
+runs. The bound is on the wait and not on the run.
 
 ### The program
 

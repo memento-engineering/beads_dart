@@ -15,7 +15,8 @@ register:
     - "the-bd-authority-claims-and-releases-a-bead-for-its-own-actor-as-one-atomic-call"
     - "grid#the-work-scope-writes-through-the-bd-authoritys-mutations-and-its-one-text-write-is-checked-at-the-observed-revision"
   obsoleted-by: null
-  updated-by: []
+  updated-by:
+    - a-take-back-runs-only-within-the-wait-its-caller-allows
   bead: "bdd-gno"
   legacy-id: null
 ---
