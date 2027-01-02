@@ -57,6 +57,7 @@ const _release = <Json>[
 
 void main() {
   group('a claim or a release, planned', _planned);
+  group('a retried update, planned', _retried);
   group('over a bd that answers from memory', _fromMemory);
   group('journal off', () => _writes(journal: false));
   group('journal on', () => _writes(journal: true));
@@ -250,6 +251,206 @@ void _planned() {
         reason: '$change',
       );
     }
+  });
+}
+
+/// How the planner lowers the retry of an update, no bd run.
+void _retried() {
+  const claim = ['update', '--claim', '--json', '--', 't-1'];
+  const close = ['update', '--status=closed', '--json', '--', 't-1'];
+
+  /// The bead `t-1` as a read serves it, [also] over its defaults.
+  Json bead([Json also = const {}]) => {
+    'id': 't-1',
+    'title': 'the work',
+    'priority': 2,
+    'status': 'open',
+    'labels': <Object?>[],
+    'metadata': <String, Object?>{},
+    ...also,
+  };
+
+  BdUpdatePlan retry(
+    List<Json> change, {
+    required Json first,
+    required Json current,
+  }) => planBdUpdate(
+    UpdateProperties(
+      0,
+      null,
+      '',
+      kind: OperationKind.updateBeadProperties,
+      subject: const CanonicalRef('${scope}beads/t-1'),
+      change: change,
+      expectedRevision: null,
+      attribution: null,
+    ),
+    't-1',
+    current,
+    actor: 'station-a',
+    first: first,
+  );
+
+  const closing = {'op': 'replace', 'path': '/status', 'value': 'closed'};
+
+  test('a metadata key already removed is not unset again, and the status '
+      'call remains', () {
+    final planned = retry(
+      [
+        {'op': 'remove', 'path': '/metadata/other'},
+        closing,
+      ],
+      first: bead({
+        'metadata': {'other': 'v'},
+      }),
+      current: bead(),
+    );
+    expect(planned.calls, [close]);
+    expect(planned.metadata, isNull);
+    expect(planned.differing(bead({'status': 'closed'})), isEmpty);
+    expect(
+      planned.differing(
+        bead({
+          'status': 'closed',
+          'metadata': {'other': 'v'},
+        }),
+      ),
+      ['metadata.other'],
+    );
+  });
+
+  test('a remove at /labels/0 already in effect removes nothing', () {
+    final planned = retry(
+      [
+        {'op': 'remove', 'path': '/labels/0'},
+      ],
+      first: bead({
+        'labels': ['old', 'keep'],
+      }),
+      current: bead({
+        'labels': ['keep'],
+      }),
+    );
+    expect(planned.calls, isEmpty);
+    expect(
+      planned.differing(
+        bead({
+          'labels': ['keep'],
+        }),
+      ),
+      isEmpty,
+    );
+  });
+
+  test('a replace at /labels/0 already in effect makes no call', () {
+    final planned = retry(
+      [
+        {'op': 'replace', 'path': '/labels/0', 'value': 'new'},
+      ],
+      first: bead({
+        'labels': ['old', 'keep'],
+      }),
+      current: bead({
+        'labels': ['keep', 'new'],
+      }),
+    );
+    expect(planned.calls, isEmpty);
+  });
+
+  test('of two metadata keys one already set, only the other is in the '
+      'metadata', () {
+    final planned = retry(
+      [
+        {'op': 'add', 'path': '/metadata/a', 'value': '1st'},
+        {'op': 'add', 'path': '/metadata/b', 'value': '2nd'},
+      ],
+      first: bead(),
+      current: bead({
+        'metadata': {'a': '1st'},
+      }),
+    );
+    expect(jsonDecode(planned.metadata!), {'b': '2nd'});
+    expect(planned.calls, [
+      ['update', bdMetadataFileArgument, '--json', '--', 't-1'],
+    ]);
+    expect(planned.differing(bead()), ['metadata.a', 'metadata.b']);
+  });
+
+  test('a scalar already written is left out', () {
+    final planned = retry(
+      [
+        {'op': 'replace', 'path': '/priority', 'value': 1},
+        closing,
+      ],
+      first: bead(),
+      current: bead({'priority': 1}),
+    );
+    expect(planned.calls, [close]);
+  });
+
+  test('an append already made is not repeated, and one whose text the first '
+      'notes already held is still made', () {
+    List<Json> appending(String notes) => [
+      {'op': 'replace', 'path': '/notes', 'value': notes},
+    ];
+    final made = retry(
+      appending('theirs\nmine'),
+      first: bead({'notes': 'theirs'}),
+      current: bead({'notes': 'theirs\nmine'}),
+    );
+    expect(made.calls, isEmpty);
+    final held = retry(
+      appending('theirs\ntheirs'),
+      first: bead({'notes': 'theirs'}),
+      current: bead({'notes': 'theirs'}),
+    );
+    expect(held.calls, [
+      ['update', '--append-notes=theirs', '--json', '--', 't-1'],
+    ]);
+    expect(held.differing(bead({'notes': 'theirs'})), ['notes']);
+    expect(held.differing(bead({'notes': 'theirs\ntheirs'})), isEmpty);
+  });
+
+  test('a status already reached makes no call', () {
+    final planned = retry(
+      [closing],
+      first: bead(),
+      current: bead({'status': 'closed'}),
+    );
+    expect(planned.calls, isEmpty);
+  });
+
+  test('a ship already made is not repeated', () {
+    final planned = retry(
+      [
+        {'op': 'add', 'path': '/labels/-', 'value': 'provides:x'},
+      ],
+      first: bead({'status': 'closed'}),
+      current: bead({
+        'status': 'closed',
+        'labels': ['export:x', 'provides:x'],
+      }),
+    );
+    expect(planned.calls, isEmpty);
+  });
+
+  test('a release already in effect makes no call', () {
+    final planned = retry(
+      _release,
+      first: bead({'status': 'in_progress', 'assignee': 'station-a'}),
+      current: bead(),
+    );
+    expect(planned.calls, isEmpty);
+    expect(planned.differing(bead()), isEmpty);
+  });
+
+  test('a retried claim is still made', () {
+    final planned = retry(
+      _claimFor('station-a'),
+      first: bead(),
+      current: bead({'status': 'in_progress', 'assignee': 'station-a'}),
+    );
+    expect(planned.calls, [claim]);
   });
 }
 

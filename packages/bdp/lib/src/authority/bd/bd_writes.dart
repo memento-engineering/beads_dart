@@ -310,9 +310,9 @@ typedef BdCreatePlan = ({
 /// by the status call and then every ship, so one change can close a bead
 /// and ship it. The metadata keys the change sets are one JSON object, the
 /// plan's `metadata`, which that update reads through
-/// [bdMetadataFileArgument]; a key the change names is set even when the
-/// current properties already hold it, so a merge asked for is always one
-/// bd makes. A key the change removes is `--unset-metadata=<key>` on that
+/// [bdMetadataFileArgument]; on a first run a key the change names is set
+/// even when the current properties already hold it, so a merge asked for is
+/// always one bd makes. A key the change removes is `--unset-metadata=<key>` on that
 /// update, or, when the change also sets a key, on one more update right
 /// after it, since bd refuses its file form beside an unset. A change to
 /// `status` `closed` is `bd gate resolve` for a gate, `bd close` when it
@@ -341,6 +341,22 @@ typedef BdCreatePlan = ({
 /// `/labels/-` appends onto an empty list, and the write is confirmed only
 /// by a read holding every label it appended and none it removed.
 ///
+/// [first] is the bead's properties the first run of this write under its key
+/// was planned over, and null on a first run. A retry applies the change to
+/// [first], and what the change authors is what differs between [first] and
+/// that result; [current] decides only what is already held. A scalar, a
+/// metadata key set or unset, a label added or removed, the status call and a
+/// ship are each left out when [current] already holds them, as the read-back
+/// judges it, so nothing is removed twice. The plan's `differing` still checks
+/// every field the whole change authored. A claim is planned from [current]
+/// and always made; a release makes no call when [current] shows the bead
+/// open with no assignee. The guarded text update is planned as on a first
+/// run.
+///
+/// An appended note is confirmed, and on a retry left out, only when it is
+/// found after the notes the plan started from, or anywhere in notes that no
+/// longer begin with them.
+///
 /// Throws [BdWriteRefused] for a change bd has no write verb for, before any
 /// call: any other change naming a whole free-text field, a whole metadata
 /// map or the whole properties, a notes change that does not extend the
@@ -357,8 +373,9 @@ BdUpdatePlan planBdUpdate(
   JsonMap current, {
   required String actor,
   Map<String, JsonMap> served = const {},
+  JsonMap? first,
 }) {
-  if (_claimOrRelease(operation, id, current, actor) case final plan?) {
+  if (_claimOrRelease(operation, id, current, actor, first) case final plan?) {
     return plan;
   }
   for (final change in operation.change) {
@@ -376,6 +393,8 @@ BdUpdatePlan planBdUpdate(
     }
   }
   if (_guardedText(operation, id) case final plan?) return plan;
+  final retried = first != null;
+  final started = first ?? current;
   for (final change in operation.change) {
     final key = _topToken(change['path']! as String);
     if (bdWholeTextFields.contains(key)) {
@@ -392,7 +411,7 @@ BdUpdatePlan planBdUpdate(
   for (final change in operation.change) {
     if (change['path'] == '/labels' &&
         change['op'] != 'test' &&
-        !current.containsKey('labels')) {
+        !started.containsKey('labels')) {
       throw _invalid(
         operation,
         '/change',
@@ -405,7 +424,7 @@ BdUpdatePlan planBdUpdate(
     for (final change in operation.change)
       if (change['op'] != 'remove') ?_metadataEntry(change['path']! as String),
   };
-  final base = {...current};
+  final base = {...started};
   if (!base.containsKey('metadata') &&
       operation.change.any(
         (change) => (change['path']! as String).startsWith('/metadata/'),
@@ -443,8 +462,12 @@ BdUpdatePlan planBdUpdate(
     final after = next[key];
     if (bdScalarFlags[key] case final flag?) {
       if (!has) throw _invalid(operation, '/change', 'bd cannot remove $key');
-      flags.add('--$flag=${_scalar(operation, key, after)}');
-      checks.add((served) => [if (!jsonEquals(served[key], after)) key]);
+      final argument = '--$flag=${_scalar(operation, key, after)}';
+      List<String> check(JsonMap served) => [
+        if (!jsonEquals(served[key], after)) key,
+      ];
+      if (!retried || check(current).isNotEmpty) flags.add(argument);
+      checks.add(check);
       continue;
     }
     switch (key) {
@@ -472,8 +495,13 @@ BdUpdatePlan planBdUpdate(
             'the notes change appends nothing',
           );
         }
-        flags.add('--append-notes=$rest');
-        checks.add((served) => [if (!_holdsNote(served, rest)) 'notes']);
+        List<String> check(JsonMap served) => [
+          if (!_appended(served, before, rest)) 'notes',
+        ];
+        if (!retried || check(current).isNotEmpty) {
+          flags.add('--append-notes=$rest');
+        }
+        checks.add(check);
       case 'metadata':
         if (after is! Map<String, Object?>) {
           throw _invalid(
@@ -496,23 +524,22 @@ BdUpdatePlan planBdUpdate(
           }
           _metadataKey(operation, entry);
           if (!after.containsKey(entry)) {
-            unsets.add('--unset-metadata=$entry');
-            checks.add(
-              (served) => [
-                if (served['metadata'] case final Map<String, Object?> map
-                    when map.containsKey(entry))
-                  'metadata.$entry',
-              ],
-            );
+            List<String> check(JsonMap served) => [
+              if (served['metadata'] case final Map<String, Object?> map
+                  when map.containsKey(entry))
+                'metadata.$entry',
+            ];
+            if (!retried || check(current).isNotEmpty) {
+              unsets.add('--unset-metadata=$entry');
+            }
+            checks.add(check);
           } else {
             final value = bdMetadataValue(operation, entry, after[entry]);
-            set[entry] = value;
-            checks.add(
-              (served) => [
-                if (!_holds(served['metadata'], entry, value))
-                  'metadata.$entry',
-              ],
-            );
+            List<String> check(JsonMap served) => [
+              if (!_holds(served['metadata'], entry, value)) 'metadata.$entry',
+            ];
+            if (!retried || check(current).isNotEmpty) set[entry] = value;
+            checks.add(check);
           }
         }
         // bd refuses its file form beside an unset, so a change that sets
@@ -534,7 +561,7 @@ BdUpdatePlan planBdUpdate(
             reason,
           _ => null,
         };
-        status = switch (after) {
+        final call = switch (after) {
           'closed' when gate => [
             'gate',
             'resolve',
@@ -551,6 +578,9 @@ BdUpdatePlan planBdUpdate(
           ],
           _ => ['update', '--status=$after', '--json', '--', id],
         };
+        // A retry leaves a status already reached alone, so a close another
+        // actor made keeps its reason.
+        if (!retried || current['status'] != after) status = call;
         checks.add((served) => [if (served['status'] != after) 'status']);
       case 'close_reason':
         if (next['status'] != 'closed' || base['status'] == 'closed') {
@@ -593,8 +623,15 @@ BdUpdatePlan planBdUpdate(
         final removed = held.difference(labels);
         final added = <String>{};
         final expected = <String>{};
+        // What a retry's read holds, by which it leaves a label as it is.
+        final now = switch (current['labels']) {
+          final List<Object?> labels when retried => labels,
+          _ => const <Object?>[],
+        };
         void add(String label) {
-          if (added.add(label)) flags.add('--add-label=$label');
+          if (added.add(label) && !now.contains(label)) {
+            flags.add('--add-label=$label');
+          }
           expected.add(label);
         }
 
@@ -620,9 +657,11 @@ BdUpdatePlan planBdUpdate(
                   'one change cannot remove $export and add $label',
             );
           }
+          final shipped = now.contains(label);
           for (final MapEntry(key: other, value: properties)
               in served.entries) {
-            if (other != id &&
+            if (!shipped &&
+                other != id &&
                 properties['labels'] is List<Object?> &&
                 (properties['labels']! as List<Object?>).contains(export)) {
               throw _invalid(
@@ -638,11 +677,13 @@ BdUpdatePlan planBdUpdate(
           } else {
             add(export);
           }
-          shipCalls.add(['ship', '--json', '--', capability]);
+          if (!shipped) shipCalls.add(['ship', '--json', '--', capability]);
           expected.add(label);
         }
         for (final label in removed) {
-          flags.add('--remove-label=$label');
+          if (!retried || now.contains(label)) {
+            flags.add('--remove-label=$label');
+          }
         }
         if (expected.isNotEmpty || removed.isNotEmpty) {
           // A read that carries no labels holds no removed label, and
@@ -705,14 +746,20 @@ JsonMap _patched(UpdateProperties operation, JsonMap properties) {
 /// claim, when [operation]'s change holds the pair of either; null when it
 /// holds neither.
 ///
+/// [first] is as [planBdUpdate] takes it: a retry's change applies to it,
+/// and a retried release makes no call when [current] shows the bead open
+/// with no assignee.
+///
 /// Throws [BdWriteRefused] when the change holds a pair and names any other
 /// path, when it is a release and [actor] is empty or [current] shows no
-/// assignee, and when it does not apply to [current].
+/// assignee and the release has not landed, and when it does not apply to
+/// [first], or on a first run to [current].
 BdUpdatePlan? _claimOrRelease(
   UpdateProperties operation,
   String id,
   JsonMap current,
   String actor,
+  JsonMap? first,
 ) {
   final last = {
     for (final change in operation.change) change['path']! as String: change,
@@ -745,12 +792,15 @@ BdUpdatePlan? _claimOrRelease(
           'back',
     );
   }
-  if (releases && !held) {
+  final released = first != null && !held && current['status'] == 'open';
+  if (releases && !held && !released) {
     throw _invalid(operation, '/change', 'the bead has no assignee to release');
   }
-  _patched(operation, current);
+  _patched(operation, first ?? current);
   final calls = [
-    if (releases)
+    if (releases && released)
+      ...const <List<String>>[]
+    else if (releases)
       ['unclaim', '--if-assignee=$actor', '--json', '--', id]
     else ...[
       if (!held && current['status'] == 'in_progress')
@@ -1249,6 +1299,16 @@ bool _holdsNote(JsonMap served, String note) => switch (served['notes']) {
   final String notes => notes.contains(note),
   _ => false,
 };
+
+/// Whether [served] holds [note] appended to [before]: in what follows
+/// [before] when its notes begin with it, and anywhere in them otherwise.
+bool _appended(JsonMap served, String before, String note) =>
+    switch (served['notes']) {
+      final String notes =>
+        (notes.startsWith(before) ? notes.substring(before.length) : notes)
+            .contains(note),
+      _ => false,
+    };
 
 bool _holds(Object? metadata, String key, Object? written) =>
     metadata is Map<String, Object?> &&
