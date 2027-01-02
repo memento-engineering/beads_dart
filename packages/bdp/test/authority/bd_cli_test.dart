@@ -1,6 +1,6 @@
 // BdProcessCli's bound: a bd that answered while the caller's event loop was
 // held past it wins, and one that never answers is killed. Its calls may
-// overlap.
+// overlap, and a child holding bd's output does not hold the call.
 @TestOn('posix')
 library;
 
@@ -8,6 +8,8 @@ import 'dart:io';
 
 import 'package:bdp/bd.dart';
 import 'package:test/test.dart';
+
+import '../support/scope.dart';
 
 /// A bd that runs [body] under sh, in a fresh directory.
 Future<
@@ -36,6 +38,25 @@ void _hold(Duration span) {
   final watch = Stopwatch()..start();
   while (watch.elapsed < span) {}
 }
+
+/// Leaves a child behind that holds the outputs [redirect] does not send
+/// away, and notes its pid for [_killChildren].
+String _child([String redirect = '']) =>
+    'sleep 60 $redirect &\necho \$! >> "\$PWD/children"\n';
+
+/// Kills the children of the fake bd in [dir]. Registered after [_fake]'s
+/// teardown, so it runs before the directory is deleted.
+void _killChildren(Directory dir) => addTearDown(() async {
+  final children = File('${dir.path}/children');
+  if (!children.existsSync()) return;
+  for (final pid in await children.readAsLines()) {
+    Process.killPid(int.parse(pid), ProcessSignal.sigkill);
+  }
+});
+
+/// How long a call is waited for, so that one a child holds fails and does
+/// not hang.
+const _limit = Duration(seconds: 10);
 
 void main() {
   test('the CLI answers the actor it passes to bd', () {
@@ -131,5 +152,104 @@ void main() {
     expect(output.stdout, 'ok');
     expect(output.stderr, 'err');
     expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  for (final (name, redirect) in [
+    ('stdout', '2>/dev/null'),
+    ('stderr', '>/dev/null'),
+  ]) {
+    test('a bd that exited while a child holds its $name answers within the '
+        'drain', () async {
+      final fake = await _fake(
+        '${_child(redirect)}printf ok\nprintf err >&2\nexit 3',
+      );
+      _killChildren(fake.dir);
+      final cli = fake.cli(
+        const Duration(seconds: 20),
+        const Duration(milliseconds: 500),
+      );
+      final watch = Stopwatch()..start();
+      final output = await cli.run(['list']).timeout(_limit);
+      expect(output.exitCode, 3);
+      expect(output.stdout, 'ok');
+      expect(output.stderr, 'err');
+      // Under the default drain, so the one given ended the wait.
+      expect(watch.elapsed, lessThan(const Duration(seconds: 4)));
+    });
+  }
+
+  test('a bd that exited while a child holds both outputs waits one drain '
+      'for the two', () async {
+    final fake = await _fake('${_child()}printf ok');
+    _killChildren(fake.dir);
+    final cli = fake.cli(
+      const Duration(seconds: 20),
+      const Duration(seconds: 3),
+    );
+    final watch = Stopwatch()..start();
+    final output = await cli.run(['list']).timeout(_limit);
+    expect(output.stdout, 'ok');
+    // Under twice the drain, which one wait after the other would take.
+    expect(watch.elapsed, lessThan(const Duration(seconds: 5)));
+  });
+
+  test('an output cut inside a character at the drain ends before it, and '
+      'one that is otherwise not UTF-8 fails', () async {
+    Future<BdOutput> printing(
+      String bytes, {
+      bool held = true,
+      Duration drain = const Duration(milliseconds: 500),
+    }) async {
+      final fake = await _fake("${held ? _child() : ''}printf '$bytes'");
+      _killChildren(fake.dir);
+      final cli = fake.cli(const Duration(seconds: 20), drain);
+      return cli.run(['list']).timeout(_limit);
+    }
+
+    final notUtf8 = throwsA(
+      isA<BdFailure>().having(
+        (failure) => failure.message,
+        'message',
+        contains('not UTF-8'),
+      ),
+    );
+    expect((await printing(r'ok\342\202')).stdout, 'ok');
+    expect((await printing(r'ok\342\202\254')).stdout, 'ok€');
+    await expectLater(printing(r'ok\377ok'), notUtf8);
+    await expectLater(
+      printing(r'ok\342\202', held: false, drain: const Duration(seconds: 5)),
+      notUtf8,
+    );
+  });
+
+  test('an authority whose bd left a child holding its output runs its next '
+      'call, and closes', () async {
+    const bead =
+        '[{"id":"t-1","title":"A bead","status":"open","priority":2,'
+        '"issue_type":"task","updated_at":"2026-10-26T12:00:00Z",'
+        '"dependency_count":0}]';
+    final fake = await _fake(
+      'case "\$1" in\n'
+      'config) printf false ;;\n'
+      'list)\n'
+      '${_child()}'
+      'echo list >> "\$PWD/lists"\n'
+      "printf '%s' '$bead' ;;\n"
+      'esac',
+    );
+    _killChildren(fake.dir);
+    final authority = await BdScopeAuthority.open(
+      bd: fake.cli(
+        const Duration(seconds: 20),
+        const Duration(milliseconds: 500),
+      ),
+      scope: scope,
+      interval: const Duration(hours: 1),
+    ).timeout(_limit);
+    expect(authority.resource('${scope}beads/t-1').body, isNotEmpty);
+    await authority.refresh().timeout(_limit);
+    final lists = await File('${fake.dir.path}/lists').readAsLines();
+    expect(lists, hasLength(2));
+    await authority.close().timeout(_limit);
   });
 }

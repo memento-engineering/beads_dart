@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A bd call whose process has exited answers though a child still holds its
+  output (bdd-vk1): `BdProcessCli` waits for the end of stdout and stderr for
+  at most `drainBound` after the exit, then answers with what it has read and
+  bd's own exit code. Before, a child bd left behind held the call, and every
+  later read and write of the authority, for as long as it lived. The child is
+  not signalled.
+
 ## 0.1.0-dev.11
 
 - The bd authority serves a dependency whose target holds a slash (bdd-3by).

@@ -169,6 +169,17 @@ void main() {
         'Future<BdOutput> run(List<String> arguments) {',
         ['at once', 'may overlap', 'awaits'],
       ),
+      (cli, 'final Duration bound;', ['once bd has exited', '[drainBound]']),
+      (
+        cli,
+        'final Duration drainBound;',
+        ['once bd has exited', '[drainBound]'],
+      ),
+      (
+        cli,
+        'Future<BdOutput> run(List<String> arguments) {',
+        ['once bd has exited', '[drainBound]'],
+      ),
       (
         cli,
         'Future<BdOutput> run(List<String> arguments);',
