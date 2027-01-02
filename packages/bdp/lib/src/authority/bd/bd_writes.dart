@@ -108,7 +108,8 @@ const bdIdLeftTitle = "The id's bead has left the store";
 /// An expected revision the bead is no longer at: nothing was written.
 const bdMovedTitle = 'Resource is not at the expected revision';
 
-/// A bd that could not be run.
+/// A bd that could not be started, so the call wrote nothing, or an update
+/// whose metadata file could not be written.
 const bdUnrunTitle = 'bd could not be run';
 
 /// A call bd refused, its detail bd's own explanation.
@@ -122,6 +123,11 @@ const bdStoodTitle = 'The create stood and the merge of its metadata did not';
 
 /// A write the reads after it never served.
 const bdUnconfirmedTitle = 'bd did not confirm the write';
+
+/// A write bd gave no usable answer to, its call killed or its answer
+/// unreadable, that the store does not show.
+const bdUnansweredTitle =
+    'bd gave no usable answer and the store does not show the write';
 
 /// What a failed write through the bd authority was, as
 /// [bdWriteFailureOf] reads its receipt's problem.
@@ -139,7 +145,9 @@ enum BdWriteFailure {
 
   /// bd took the write and the reads after it never served it, or the
   /// bead another writer made under a create's id lacks a blocker the create
-  /// named; the instance is the bead's URL.
+  /// named; the instance is the bead's URL. Also a write bd gave no usable
+  /// answer to that the store does not show, whose instance is the bead's URL
+  /// for an update and absent for a create or a gate that was not found.
   unconfirmed,
 
   /// A create stood and the merge of its metadata did not; the instance is
@@ -148,7 +156,7 @@ enum BdWriteFailure {
 
   /// Anything else: a bead the read does not serve, a key or ref two beads
   /// hold, an id already taken, a Type not installed, a bd that could not be
-  /// run, a create that named no bead.
+  /// started, a create that named no bead.
   failed,
 }
 
@@ -166,6 +174,7 @@ enum BdWriteFailure {
     ('validation-failed', _) => BdWriteFailure.refused,
     ('revision-mismatch', bdMovedTitle) => BdWriteFailure.moved,
     ('revision-mismatch', bdUnconfirmedTitle) => BdWriteFailure.unconfirmed,
+    ('revision-mismatch', bdUnansweredTitle) => BdWriteFailure.unconfirmed,
     ('revision-mismatch', bdStoodTitle) => BdWriteFailure.stood,
     _ => BdWriteFailure.failed,
   };

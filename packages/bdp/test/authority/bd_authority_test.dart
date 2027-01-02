@@ -9,10 +9,15 @@ import 'package:bdp/bdp.dart';
 import 'package:bdp/src/authority/bd/bd_rows.dart';
 import 'package:bdp/src/authority/bd/bd_writes.dart'
     show
+        bdGateTakenTitle,
         bdMetadataFileArgument,
+        bdMovedTitle,
         bdNoWriteTitle,
         bdPatchTitle,
+        bdRefTakenTitle,
         bdRejectedTitle,
+        bdStoodTitle,
+        bdUnansweredTitle,
         bdUnconfirmedTitle,
         bdUnrunTitle;
 import 'package:bdp/src/authority/identity.dart' show ScopeAddress;
@@ -38,6 +43,38 @@ Future<BdScopeAuthority> _open(
 );
 
 String _bead(String id) => '${scope}beads/$id';
+
+/// An authority over [bd] that reads only when a write asks it to, and gives
+/// up on a write its reads do not show within 30 ms.
+Future<BdScopeAuthority> _quick(FakeBd bd) => BdScopeAuthority.open(
+  bd: bd,
+  scope: scope,
+  interval: const Duration(hours: 1),
+  confirmInterval: const Duration(milliseconds: 5),
+  within: const Duration(milliseconds: 30),
+  clock: TestClock().call,
+);
+
+/// The message of a call the CLI killed.
+const _killedMessage =
+    'ran past 0:01:00.000000 and a drain of 0:00:05.000000, and was killed';
+
+/// The message of a call whose answer the CLI could not read.
+const _garbledMessage =
+    'printed text that is not UTF-8: Unexpected extension byte';
+
+/// The failure of a call of [verb] that may have run.
+BdFailure _killed(String verb, [String message = _killedMessage]) =>
+    BdFailure(verb, message, mayHaveRun: true);
+
+/// What the failed [receipt] was, once its schema holds.
+({BdWriteFailure kind, String message, String? instance}) _failureOf(
+  AuthorityReceipt receipt,
+) {
+  expect(receipt.status, 'failed', reason: '${receipt.json}');
+  expectSchema(receipt.json, 'mutationReceipt');
+  return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
+}
 
 /// The path an argument of bd's metadata file form names, or null when it is
 /// not one.
@@ -1868,15 +1905,6 @@ void main() {
       },
     );
 
-    /// What [receipt]'s problem was, as a client reads it.
-    ({BdWriteFailure kind, String message, String? instance}) failureOf(
-      AuthorityReceipt receipt,
-    ) {
-      expect(receipt.status, 'failed', reason: '${receipt.json}');
-      expectSchema(receipt.json, 'mutationReceipt');
-      return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
-    }
-
     /// A create of a bead titled `mine` under `issue:1`, naming [id], the
     /// bead `t-mine` by default.
     Future<AuthorityReceipt> createMine({
@@ -1963,7 +1991,7 @@ void main() {
     /// Holds that a create naming [id] is refused before any write.
     Future<void> expectIdRefused(String id) async {
       final receipt = await createMine(id: id, key: 'k${id.hashCode}');
-      expect(failureOf(receipt).kind, BdWriteFailure.refused, reason: id);
+      expect(_failureOf(receipt).kind, BdWriteFailure.refused, reason: id);
       expect(receipt.problem!['code'], 'validation-failed', reason: id);
       expect(receipt.problem!['pointer'], '/id', reason: id);
       expect(bd.writes, isEmpty, reason: id);
@@ -2023,7 +2051,7 @@ void main() {
     /// Holds that [receipt] failed `identity-taken` at `/id`, naming the id,
     /// [held] and the create's own ref.
     void expectIdTaken(AuthorityReceipt receipt, String held) {
-      expect(failureOf(receipt).kind, BdWriteFailure.failed);
+      expect(_failureOf(receipt).kind, BdWriteFailure.failed);
       expect(receipt.problem!['code'], 'identity-taken');
       expect(receipt.problem!['pointer'], '/id');
       expect(
@@ -2058,7 +2086,7 @@ void main() {
     test('a create that finds the bead of another writer without a named '
         'blocker fails unconfirmed and writes nothing more', () async {
       comesInBetween();
-      final failure = failureOf(
+      final failure = _failureOf(
         await createMine(
           properties: {
             'blocked_by': ['t-1'],
@@ -2135,7 +2163,7 @@ void main() {
           within: const Duration(milliseconds: 30),
         );
         addTearDown(slow.close);
-        final failure = failureOf(await createMine(through: slow));
+        final failure = _failureOf(await createMine(through: slow));
         expect(failure.kind, BdWriteFailure.unconfirmed);
         expect(failure.instance, _bead(id));
         expect(bd.calls.where((call) => call.first == 'create'), isEmpty);
@@ -2161,7 +2189,7 @@ void main() {
           'metadata': {'k': 'v'},
         };
         final failed = await createMine(properties: properties);
-        expect(failureOf(failed).kind, BdWriteFailure.stood);
+        expect(_failureOf(failed).kind, BdWriteFailure.stood);
         var through = authority;
         if (restarted) {
           through = await _open(bd);
@@ -2200,7 +2228,7 @@ void main() {
         'the words of bd', () async {
       /// Holds that [receipt] carries bd's refusal, [words], after one write.
       void expectRejected(AuthorityReceipt receipt, String words) {
-        final failure = failureOf(receipt);
+        final failure = _failureOf(receipt);
         expect(failure.kind, BdWriteFailure.rejected);
         expect(failure.message, words);
         expect(bd.writes, hasLength(1));
@@ -2251,7 +2279,7 @@ void main() {
             )
           : null;
       final lists = bd.lists;
-      final failure = failureOf(await createMine());
+      final failure = _failureOf(await createMine());
       expect(failure.kind, BdWriteFailure.failed);
       expect(failure.message, 'bd is not there');
       expect(bd.lists, lists + 1);
@@ -2338,7 +2366,7 @@ void main() {
           'blocked issue: t-1 is blocked by [t-2 t-3]';
       expect(receipt.problem!['code'], 'validation-failed');
       expect(receipt.problem!['detail'], words);
-      final failure = failureOf(receipt);
+      final failure = _failureOf(receipt);
       expect(failure.kind, BdWriteFailure.rejected);
       expect(failure.message, words);
     });
@@ -2423,7 +2451,7 @@ void main() {
       final receipt = await createBlocked(['t-1', 't-404']);
       expect(receipt.problem!['code'], 'validation-failed');
       expect(receipt.problem!['pointer'], '/properties/blocked_by/1');
-      final failure = failureOf(receipt);
+      final failure = _failureOf(receipt);
       expect(failure.kind, BdWriteFailure.refused);
       expect(failure.message, contains('t-404'));
       expect(bd.writes, isEmpty);
@@ -2438,7 +2466,7 @@ void main() {
         return null;
       };
       final receipt = await createBlocked(['t-2']);
-      final failure = failureOf(receipt);
+      final failure = _failureOf(receipt);
       expect(failure.kind, BdWriteFailure.rejected);
       expect(failure.message, contains('t-2 not found'));
       expect(bd.writes.single.first, 'create');
@@ -2465,7 +2493,7 @@ void main() {
         }
         return null;
       };
-      final failure = failureOf(await createBlocked(['t-1'], through: slow));
+      final failure = _failureOf(await createBlocked(['t-1'], through: slow));
       expect(failure.kind, BdWriteFailure.unconfirmed);
       expect(failure.instance, _bead('t-000'));
       expect(failure.message, contains('the dependency on t-1'));
@@ -2498,7 +2526,7 @@ void main() {
         }
         return null;
       };
-      final failure = failureOf(
+      final failure = _failureOf(
         await createBlocked(['t-1', 't-2'], through: slow),
       );
       expect(failure.kind, BdWriteFailure.unconfirmed);
@@ -2516,7 +2544,7 @@ void main() {
       ('a list naming one id twice', ['t-1', 't-1']),
     ]) {
       test('blocked_by as $name is refused before any bd write', () async {
-        final failure = failureOf(await createBlocked(blockers));
+        final failure = _failureOf(await createBlocked(blockers));
         expect(failure.kind, BdWriteFailure.refused);
         expect(failure.message, contains('blocked_by'));
         expect(bd.writes, isEmpty);
@@ -2529,12 +2557,12 @@ void main() {
         ...gate,
         'blocked_by': ['t-1'],
       });
-      expect(failureOf(receipt).kind, BdWriteFailure.refused);
+      expect(_failureOf(receipt).kind, BdWriteFailure.refused);
       expect(bd.writes, isEmpty);
     });
 
     test('every failed write is read back as its kind', () async {
-      final refused = failureOf(
+      final refused = _failureOf(
         await update([
           {'op': 'replace', 'path': '/notes', 'value': 'mine'},
         ], key: 'refused'),
@@ -2542,7 +2570,7 @@ void main() {
       expect(refused.kind, BdWriteFailure.refused);
       expect(refused.message, contains('appends'));
 
-      final moved = failureOf(
+      final moved = _failureOf(
         await update(
           [
             {'op': 'add', 'path': '/metadata/k', 'value': 'v'},
@@ -2553,7 +2581,7 @@ void main() {
       );
       expect(moved.kind, BdWriteFailure.moved);
 
-      final missing = failureOf(
+      final missing = _failureOf(
         await authority.mutate('update-bead-properties', {
           'bead': _bead('t-404'),
           'change': [
@@ -2563,7 +2591,7 @@ void main() {
       );
       expect(missing.kind, BdWriteFailure.failed);
 
-      final untyped = failureOf(
+      final untyped = _failureOf(
         await authority.mutate('create-bead', {
           'type': 'https://elsewhere.example/types/x',
           'properties': {'title': 'x'},
@@ -2574,7 +2602,7 @@ void main() {
       for (final id in ['t-g1', 't-g2']) {
         bd.add(id, also: {'issue_type': 'gate', 'await_id': 'k'});
       }
-      final taken = failureOf(
+      final taken = _failureOf(
         await openGate({
           'issue_type': 'gate',
           'await_id': 'k',
@@ -2591,7 +2619,7 @@ void main() {
               stdout: jsonEncode({'error': 'injected merge failure'}),
             )
           : null;
-      final stood = failureOf(
+      final stood = _failureOf(
         await authority.mutate('create-bead', {
           'type': '${scope}types/bead',
           'properties': {
@@ -2604,7 +2632,7 @@ void main() {
       expect(stood.instance, _bead('t-000'));
       expect(stood.message, contains('injected merge failure'));
 
-      final rejected = failureOf(
+      final rejected = _failureOf(
         await update([
           {'op': 'add', 'path': '/metadata/k', 'value': 'v'},
         ], key: 'rejected'),
@@ -2621,7 +2649,7 @@ void main() {
       bd.intercept = (arguments) => arguments.first == 'update'
           ? const BdOutput(exitCode: 0, stdout: '[]')
           : null;
-      final unconfirmed = failureOf(
+      final unconfirmed = _failureOf(
         await slow.mutate('update-bead-properties', {
           'bead': _bead('t-1'),
           'change': [
@@ -2636,7 +2664,7 @@ void main() {
       bd.intercept = (arguments) => arguments.first == 'update'
           ? throw const BdFailure('update', 'gone', mayHaveRun: false)
           : null;
-      final unrun = failureOf(
+      final unrun = _failureOf(
         await slow.mutate('update-bead-properties', {
           'bead': _bead('t-1'),
           'change': [
@@ -2732,7 +2760,7 @@ void main() {
       expect(receipt.problem!['code'], 'validation-failed');
       expect(receipt.problem!['title'], bdRejectedTitle);
       expect(receipt.problem!['detail'], words);
-      final failure = failureOf(receipt);
+      final failure = _failureOf(receipt);
       expect(failure.kind, BdWriteFailure.rejected);
       expect(failure.message, words);
       expect(bd.writes, [
@@ -2881,7 +2909,7 @@ void main() {
         ],
       }, idempotencyKey: 'unconfirmed');
       expect(receipt.problem!['title'], bdUnconfirmedTitle);
-      final failure = failureOf(receipt);
+      final failure = _failureOf(receipt);
       expect(failure.kind, BdWriteFailure.unconfirmed);
       expect(failure.message, contains('labels'));
     });
@@ -3234,6 +3262,355 @@ void main() {
       expect(receipt.problem!['title'], bdPatchTitle);
       expect(bd.writes, isEmpty);
     });
+
+    group('a write bd gave no usable answer to', () {
+      late BdScopeAuthority quick;
+
+      setUp(() async => quick = await _quick(bd));
+      tearDown(() => quick.close());
+
+      Future<AuthorityReceipt> patch(
+        List<Json> change, {
+        String key = 'k1',
+        String? expectedRevision,
+      }) => quick.mutate('update-bead-properties', {
+        'bead': _bead('t-1'),
+        'change': change,
+        'expectedRevision': ?expectedRevision,
+      }, idempotencyKey: key);
+
+      Future<AuthorityReceipt> make(Json properties, {String key = 'k1'}) =>
+          quick.mutate('create-bead', {
+            'type': '${scope}types/bead',
+            'properties': properties,
+          }, idempotencyKey: key);
+
+      const metadata = {'op': 'add', 'path': '/metadata/k', 'value': 'v'};
+      const closing = {'op': 'replace', 'path': '/status', 'value': 'closed'};
+      const closeCall = ['update', '--status=closed', '--json', '--', 't-1'];
+      const made = <String, Object?>{
+        'title': 'made',
+        'external_ref': 'issue:1',
+      };
+      const merged = <String, Object?>{
+        ...made,
+        'metadata': {'m': 'v'},
+      };
+      const gate = <String, Object?>{
+        'issue_type': 'gate',
+        'await_id': 'k',
+        'blocks': 't-1',
+        'reason': 'why',
+      };
+
+      /// Kills the next call of [verb] once the store has done it, [then]
+      /// run first.
+      void lose(String verb, {void Function()? then}) {
+        var lost = false;
+        bd.lose = (arguments) {
+          if (lost || arguments.first != verb) return null;
+          lost = true;
+          then?.call();
+          return _killed(verb);
+        };
+      }
+
+      /// Fails every call of [verb] with [failure] before the store does it;
+      /// with [readsToo], every read after it fails too.
+      void failBefore(String verb, BdFailure failure, {bool readsToo = false}) {
+        var failed = false;
+        bd.intercept = (arguments) {
+          if (arguments.first == verb) {
+            failed = true;
+            throw failure;
+          }
+          return readsToo && failed && arguments.first == 'list'
+              ? const BdOutput(exitCode: 1, stdout: '{"error":"store down"}')
+              : null;
+        };
+      }
+
+      List<List<String>> callsOf(String verb) => [
+        for (final call in bd.writes)
+          if (call.first == verb) call,
+      ];
+
+      test('an update bd wrote before it was killed is answered '
+          'completed', () async {
+        lose('update');
+        final receipt = await patch([metadata]);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expectSchema(receipt.json, 'mutationReceipt');
+        expect(bd.writes, hasLength(1));
+        expect(bd.row('t-1')['metadata'], {'other': 'kept', 'k': 'v'});
+      });
+
+      test('an update whose first call was killed after bd wrote it makes no '
+          'later call, and the same key writes the rest', () async {
+        lose('update');
+        final failure = _failureOf(await patch([metadata, closing]));
+        expect(failure.kind, BdWriteFailure.unconfirmed);
+        expect(failure.instance, _bead('t-1'));
+        expect(failure.message, contains(_killedMessage));
+        expect(failure.message, endsWith('still differ in status'));
+        expect(bd.writes, hasLength(1));
+        final retried = await patch([metadata, closing]);
+        expect(retried.status, 'completed', reason: '${retried.json}');
+        expect(bd.writes.sublist(1), [closeCall]);
+      });
+
+      test('a retry removes nothing a second time', () async {
+        bd.row('t-1')['labels'] = ['old', 'keep'];
+        await quick.refresh();
+        const change = <Json>[
+          {'op': 'remove', 'path': '/labels/0'},
+          {'op': 'remove', 'path': '/metadata/other'},
+          closing,
+        ];
+        lose('update');
+        expect((await patch(change)).status, 'failed');
+        final retried = await patch(change);
+        expect(retried.status, 'completed', reason: '${retried.json}');
+        expect(bd.row('t-1')['labels'], ['keep']);
+        expect(bd.row('t-1').containsKey('metadata'), isFalse);
+        expect(bd.writes.sublist(1), [closeCall]);
+      });
+
+      test('a retry at an expected revision fails as moved when part of the '
+          'write landed', () async {
+        final revision =
+            quick.resource(_bead('t-1')).body['revision']! as String;
+        lose('update');
+        final first = await patch([
+          metadata,
+          closing,
+        ], expectedRevision: revision);
+        expect(first.problem!['title'], bdUnansweredTitle);
+        final retried = await patch([
+          metadata,
+          closing,
+        ], expectedRevision: revision);
+        expect(_failureOf(retried).kind, BdWriteFailure.moved);
+        expect(retried.problem!['title'], bdMovedTitle);
+        expect(bd.writes, hasLength(1));
+      });
+
+      test('a create bd made before it was killed is answered completed with '
+          'its bead', () async {
+        lose('create');
+        final receipt = await make(merged);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expectSchema(receipt.json, 'mutationReceipt');
+        expect(callsOf('create'), hasLength(1));
+        final bead = receipt.results.single['resource']! as Json;
+        expect(bead['id'], _bead('t-000'));
+        expect(bd.row('t-000')['metadata'], {'m': 'v'});
+      });
+
+      test('a create is identity-taken when two beads hold its ref after a '
+          'kill', () async {
+        lose(
+          'create',
+          then: () => bd.add('t-2', also: {'external_ref': 'issue:1'}),
+        );
+        final receipt = await make(made);
+        expect(_failureOf(receipt).kind, BdWriteFailure.failed);
+        expect(receipt.problem!['code'], 'identity-taken');
+        expect(receipt.problem!['title'], bdRefTakenTitle);
+      });
+
+      test('a gate create is identity-taken when two gates hold its await_id '
+          'after a kill', () async {
+        lose(
+          'gate',
+          then: () =>
+              bd.add('t-2', also: {'issue_type': 'gate', 'await_id': 'k'}),
+        );
+        final receipt = await make(gate);
+        expect(_failureOf(receipt).kind, BdWriteFailure.failed);
+        expect(receipt.problem!['code'], 'identity-taken');
+        expect(receipt.problem!['title'], bdGateTakenTitle);
+      });
+
+      test('a gate bd made before it was killed is found by its '
+          'await_id', () async {
+        lose('gate');
+        final receipt = await make(gate);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expectSchema(receipt.json, 'mutationReceipt');
+        expect(callsOf('gate'), hasLength(1));
+        final bead = receipt.results.single['resource']! as Json;
+        expect(bead['id'], _bead('t-000'));
+      });
+
+      test('a merge bd wrote before it was killed completes the '
+          'create', () async {
+        lose('update');
+        final receipt = await make(merged);
+        expect(receipt.status, 'completed', reason: '${receipt.json}');
+        expectSchema(receipt.json, 'mutationReceipt');
+        expect(bd.row('t-000')['metadata'], {'m': 'v'});
+      });
+
+      test('a merge the store does not show fails as stood, and the same key '
+          'merges', () async {
+        failBefore('update', _killed('update'));
+        final receipt = await make(merged);
+        final failure = _failureOf(receipt);
+        expect(receipt.problem!['title'], bdStoodTitle);
+        expect(failure.kind, BdWriteFailure.stood);
+        expect(failure.instance, _bead('t-000'));
+        expect(failure.message, contains(_killedMessage));
+        expect(failure.message, contains('metadata.m'));
+        bd.intercept = null;
+        final retried = await make(merged);
+        expect(retried.status, 'completed', reason: '${retried.json}');
+        expect(callsOf('create'), hasLength(1));
+        expect(bd.row('t-000')['metadata'], {'m': 'v'});
+      });
+
+      test('a killed merge whose create differs in another field alone fails '
+          'as the read-back does', () async {
+        lose('update', then: () => bd.row('t-000')['title'] = 'theirs');
+        final receipt = await make(merged);
+        expect(_failureOf(receipt).kind, BdWriteFailure.unconfirmed);
+        expect(receipt.problem!['title'], bdUnconfirmedTitle);
+        expect(receipt.problem!['detail'], endsWith('differ in title'));
+        final writes = bd.writes.length;
+        expect((await make(merged)).json, receipt.json);
+        expect(bd.writes, hasLength(writes));
+      });
+
+      final writes =
+          <
+            ({
+              String name,
+              String verb,
+              Json properties,
+              String? instance,
+              String absent,
+            })
+          >[
+            (
+              name: 'an update',
+              verb: 'update',
+              properties: const {},
+              instance: _bead('t-1'),
+              absent: 'still differ in metadata.k',
+            ),
+            (
+              name: 'a create',
+              verb: 'create',
+              properties: made,
+              instance: null,
+              absent: 'serves no bead under external ref issue:1',
+            ),
+            (
+              name: "a gate's create",
+              verb: 'gate',
+              properties: gate,
+              instance: null,
+              absent: 'serves no gate under await_id k',
+            ),
+          ];
+
+      for (final write in writes) {
+        Future<AuthorityReceipt> submit() =>
+            write.verb == 'update' ? patch([metadata]) : make(write.properties);
+
+        Future<void> expectRetried() async {
+          bd.intercept = null;
+          final retried = await submit();
+          expect(retried.status, 'completed', reason: '${retried.json}');
+          expectSchema(retried.json, 'mutationReceipt');
+        }
+
+        test('${write.name} the store does not show after a kill is '
+            'unconfirmed, and the same key runs again', () async {
+          failBefore(write.verb, _killed(write.verb));
+          final receipt = await submit();
+          final failure = _failureOf(receipt);
+          expect(receipt.problem!['title'], bdUnansweredTitle);
+          expect(failure.kind, BdWriteFailure.unconfirmed);
+          expect(failure.instance, write.instance);
+          expect(failure.message, startsWith('$_killedMessage; '));
+          expect(failure.message, contains(write.absent));
+          await expectRetried();
+        });
+
+        test('${write.name} whose answer could not be read is treated as '
+            'killed, and its detail says so', () async {
+          failBefore(write.verb, _killed(write.verb, _garbledMessage));
+          final receipt = await submit();
+          expect(receipt.problem!['title'], bdUnansweredTitle);
+          expect(receipt.problem!['detail'], contains('not UTF-8'));
+          expect(receipt.problem!['detail'], isNot(contains('killed')));
+          await expectRetried();
+        });
+
+        test('${write.name} bd could not be started for fails as before, and '
+            'the same key runs again', () async {
+          failBefore(
+            write.verb,
+            BdFailure(write.verb, 'could not start: no', mayHaveRun: false),
+          );
+          final receipt = await submit();
+          expect(_failureOf(receipt).kind, BdWriteFailure.failed);
+          expect(receipt.problem!['title'], bdUnrunTitle);
+          expect(receipt.problem!['detail'], 'could not start: no');
+          final after = bd.calls.skip(
+            bd.calls.lastIndexWhere((call) => call.first == write.verb) + 1,
+          );
+          expect(after.where((call) => call.first == 'list'), isEmpty);
+          await expectRetried();
+        });
+
+        test('${write.name} whose store cannot be read after a kill is '
+            'unconfirmed and says why, and the same key runs again', () async {
+          failBefore(write.verb, _killed(write.verb), readsToo: true);
+          final receipt = await submit();
+          final failure = _failureOf(receipt);
+          expect(receipt.problem!['title'], bdUnansweredTitle);
+          expect(failure.kind, BdWriteFailure.unconfirmed);
+          expect(failure.message, contains(_killedMessage));
+          expect(failure.message, contains('the store could not be read'));
+          expect(failure.message, contains('store down'));
+          await expectRetried();
+        });
+      }
+
+      test('an update whose metadata file could not be written runs again '
+          'under the same key', () async {
+        final nowhere = Directory('${Directory.systemTemp.path}/none/at/all');
+        final receipt = await IOOverrides.runZoned(
+          () => patch([metadata]),
+          getSystemTempDirectory: () => nowhere,
+        );
+        expect(receipt.problem!['title'], bdUnrunTitle);
+        expect(receipt.problem!['detail'], contains('could not be written'));
+        expect(bd.writes, isEmpty);
+        final retried = await patch([metadata]);
+        expect(retried.status, 'completed', reason: '${retried.json}');
+      });
+
+      test('a killed merge whose store cannot be read fails as stood, and the '
+          'same key merges', () async {
+        failBefore('update', _killed('update'), readsToo: true);
+        final receipt = await make(merged);
+        final failure = _failureOf(receipt);
+        expect(receipt.problem!['title'], bdStoodTitle);
+        expect(failure.kind, BdWriteFailure.stood);
+        expect(failure.instance, _bead('t-000'));
+        expect(failure.message, contains(_killedMessage));
+        expect(failure.message, contains('the store could not be read'));
+        expect(failure.message, contains('store down'));
+        bd.intercept = null;
+        final retried = await make(merged);
+        expect(retried.status, 'completed', reason: '${retried.json}');
+        expect(callsOf('create'), hasLength(1));
+        expect(bd.row('t-000')['metadata'], {'m': 'v'});
+      });
+    });
   });
 
   group('the bd authority claims and releases', () {
@@ -3272,15 +3649,6 @@ void main() {
       'change': change,
     }, idempotencyKey: key);
 
-    /// What the failed [receipt] was, once its schema holds.
-    ({BdWriteFailure kind, String message, String? instance}) failureOf(
-      AuthorityReceipt receipt,
-    ) {
-      expect(receipt.status, 'failed', reason: '${receipt.json}');
-      expectSchema(receipt.json, 'mutationReceipt');
-      return bdWriteFailureOf(ProblemDetails.fromJson(receipt.problem));
-    }
-
     /// Puts `t-1` in progress, held by [holder] or by nobody.
     void inProgress([String? holder]) {
       final row = bd.row('t-1')..['status'] = 'in_progress';
@@ -3311,7 +3679,7 @@ void main() {
     test("a claim another holds is rejected in bd's own words and the other's "
         'claim stands', () async {
       inProgress('station-b');
-      final failure = failureOf(await update(claiming, key: 'lost'));
+      final failure = _failureOf(await update(claiming, key: 'lost'));
       expect(failure.kind, BdWriteFailure.rejected);
       expect(
         failure.message,
@@ -3336,7 +3704,7 @@ void main() {
               }),
             )
           : null;
-      final failure = failureOf(await update(claiming, key: 'reopen'));
+      final failure = _failureOf(await update(claiming, key: 'reopen'));
       expect(failure.kind, BdWriteFailure.rejected);
       expect(
         failure.message,
@@ -3373,7 +3741,7 @@ void main() {
           'station-b',
         );
         final before = {...bd.row('t-1')};
-        final failure = failureOf(await update(releasing, key: 'theirs'));
+        final failure = _failureOf(await update(releasing, key: 'theirs'));
         expect(failure.kind, BdWriteFailure.rejected);
         expect(
           failure.message,
@@ -3397,19 +3765,65 @@ void main() {
           const {'update', 'unclaim'}.contains(arguments.first)
           ? const BdOutput(exitCode: 0, stdout: '[]')
           : null;
-      final claimed = failureOf(
+      final claimed = _failureOf(
         await update(claiming, key: 'claim', through: slow),
       );
       expect(claimed.kind, BdWriteFailure.unconfirmed);
       expect(claimed.message, contains('assignee, status'));
 
       inProgress('station-a');
-      final released = failureOf(
+      final released = _failureOf(
         await update(releasing, key: 'release', through: slow),
       );
       expect(released.kind, BdWriteFailure.unconfirmed);
       expect(released.message, contains('assignee, status'));
       expect(bd.writes, [claim, unclaim]);
+    });
+
+    test('a claim whose reopening was killed makes no claim, and the same key '
+        'claims', () async {
+      inProgress();
+      final quick = await _quick(bd);
+      addTearDown(quick.close);
+      var lost = false;
+      bd.lose = (arguments) {
+        if (lost || arguments.first != 'update') return null;
+        lost = true;
+        return _killed('update');
+      };
+      final failure = _failureOf(
+        await update(claiming, key: 'reopen', through: quick),
+      );
+      expect(failure.kind, BdWriteFailure.unconfirmed);
+      expect(bd.writes, hasLength(1));
+      expect(bd.writes.single, contains('--if-assignee='));
+      final retried = await update(claiming, key: 'reopen', through: quick);
+      expect(retried.status, 'completed', reason: '${retried.json}');
+      expect(bd.writes.sublist(1), [claim]);
+    });
+
+    test('a release that landed before a kill is not made again', () async {
+      inProgress('station-a');
+      final quick = await _quick(bd);
+      addTearDown(quick.close);
+      var down = false;
+      bd
+        ..lose = (arguments) {
+          if (arguments.first != 'unclaim') return null;
+          down = true;
+          return _killed('unclaim');
+        }
+        ..intercept = (arguments) => down && arguments.first == 'list'
+            ? const BdOutput(exitCode: 1, stdout: '{"error":"store down"}')
+            : null;
+      final failure = _failureOf(
+        await update(releasing, key: 'release', through: quick),
+      );
+      expect(failure.kind, BdWriteFailure.unconfirmed);
+      down = false;
+      final retried = await update(releasing, key: 'release', through: quick);
+      expect(retried.status, 'completed', reason: '${retried.json}');
+      expect(bd.writes, [unclaim]);
     });
 
     test('a claim that carries a test operation is malformed before any bd '
