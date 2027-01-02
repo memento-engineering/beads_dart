@@ -203,6 +203,33 @@ void main() {
     }
   });
 
+  test('the README and the changelog say how long a take-back may wait', () {
+    String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');
+    String file(String name) =>
+        File('${_package.path}/$name').readAsStringSync();
+    final readme = prose(file('README.md'));
+    for (final words in [
+      '`reclaimLapsed(grace:, holders:, startWithin:)`',
+      'whose turn comes later than `startWithin` takes nothing back',
+      'answers `BdReclaimFailed` with how long it waited',
+    ]) {
+      expect(readme, contains(words));
+    }
+    // The entry alone, under whatever heading a release has given it.
+    final entry = prose(
+      file('CHANGELOG.md')
+          .split(RegExp(r'^(?=- |## )', multiLine: true))
+          .singleWhere((part) => part.contains('(bdd-ern,')),
+    );
+    for (final words in [
+      '`reclaimLapsed` requires `startWithin`',
+      'whose turn comes later runs neither bd nor a read',
+      'answers `BdReclaimFailed`, with how long it waited',
+    ]) {
+      expect(entry, contains(words));
+    }
+  });
+
   test('the README and the changelog say which lease call waits and which '
       'calls overlap', () {
     String prose(String text) => text.replaceAll(RegExp(r'\s+'), ' ');

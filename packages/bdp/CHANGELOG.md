@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking:** `reclaimLapsed` requires `startWithin`, the longest the
+  take-back may wait for its turn in the authority's queue (bdd-ern,
+  `a-take-back-runs-only-within-the-wait-its-caller-allows`, accepted). One
+  whose turn comes later runs neither bd nor a read and answers
+  `BdReclaimFailed`, with how long it waited. A caller passes how long its own
+  reasons to take the claims back stay good.
+
 ## 0.1.0-dev.11
 
 - The bd authority serves a dependency whose target holds a slash (bdd-3by).
